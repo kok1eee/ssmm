@@ -12,8 +12,8 @@ categories = ["command-line-utilities", "config"]
 
 [dependencies]
 anyhow = "1"
-aws-config = { version = "1", features = ["behavior-version-latest"] }
-aws-sdk-ssm = "1"
+aws-config = { version = "1", default-features = false, features = ["behavior-version-latest", "default-https-client", "rt-tokio", "credentials-process", "sso"] }
+aws-sdk-ssm = { version = "1", default-features = false, features = ["default-https-client", "rt-tokio"] }
 clap = { version = "4", features = ["derive"] }
 colored = "2"
 futures = "0.3"
