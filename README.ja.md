@@ -286,15 +286,14 @@ ssmm sync --include-tag shared=true
 stderr に警告を出してオーバーレイなしで続行します。`--no-manifest` を
 `exec`/`sync` に渡すとマニフェストを読み込まず、警告も出しません。
 
-`use-<app>=1` タグからマニフェストを生成・更新するには
-`scripts/gen_manifest.py` を使います（`--help` 参照）。Resource Groups
-Tagging API でオーバーレイ用パラメータを自動検出し差分を表示、既定は
-dry-run です（書込は `--apply`）。削除を伴う変更や空 manifest・4KB 超は
-`--force` なしで中止します。manifest パラメータは **String**（SecureString
-不可）にしてください。`ssmm exec`/`sync` を実行する全ロールに
-`<prefix>/ssmm/manifest` の `ssm:GetParameters` が必要で、再生成する人には
-`tag:GetResources` が必要です。`use-*` タグの書込権限は manifest の書込権限と
-みなしてください。
+マニフェストの正本は Git にあります（amu-revo では
+`amu-revo-infra/ssm/ssmm-manifest.json`。`"maruhan": ["slack-bot-d", "slack-webhook-c"]`
+のような namespace 省略記法）。`amu-revo-infra/scripts/deploy_ssmm_manifest.py`
+でデプロイします（既定 dry-run、`--apply` で SSM に書込、差分表示、削除・空・
+4KB 超は `--force` が必要または中止）。タグ `use-<app>=1` からの自動検出は
+使わなくなりました。manifest パラメータは **String**（SecureString 不可）に
+してください。`ssmm exec`/`sync` を実行する全ロールに
+`<prefix>/ssmm/manifest` の `ssm:GetParameters` が必要です。
 
 ## 自動検出
 

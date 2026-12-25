@@ -327,15 +327,14 @@ parameter is missing, ssmm warns on stderr and continues without overlays.
 Pass `--no-manifest` to `exec`/`sync` to skip the manifest entirely (also
 silences the missing warning).
 
-Generate/update the manifest from `use-<app>=1` tags on overlay parameters
-with `scripts/gen_manifest.py` (see its `--help`). It discovers overlay
-parameters via the Resource Groups Tagging API, prints the diff, defaults to a
-dry-run (`--apply` writes SSM), and refuses destructive removals or >4KB
-manifests without `--force`. The manifest parameter must be **String** (not
-SecureString). Every runtime role that calls `ssmm exec`/`sync` needs
-`ssm:GetParameters` on `<prefix>/ssmm/manifest`, and whoever regenerates the
-manifest needs `tag:GetResources`; treat `use-*` tag write access as manifest
-write access.
+The manifest source of truth lives in Git (in amu-revo:
+`amu-revo-infra/ssm/ssmm-manifest.json`, with namespace shorthand such as
+`"maruhan": ["slack-bot-d", "slack-webhook-c"]`). Deploy it with
+`amu-revo-infra/scripts/deploy_ssmm_manifest.py` (dry-run by default,
+`--apply` writes SSM, diff shown, removals/empty/4KB need `--force` or abort).
+Tag-based discovery (`use-<app>=1`) is no longer used. The manifest parameter
+must be **String** (not SecureString). Every runtime role that calls
+`ssmm exec`/`sync` needs `ssm:GetParameters` on `<prefix>/ssmm/manifest`.
 
 ## Auto-detection
 
