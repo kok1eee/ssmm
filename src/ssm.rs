@@ -228,9 +228,9 @@ pub async fn get_parameters_by_names(client: &Client, names: &[String]) -> Resul
         .collect())
 }
 
-/// 単一パラメータを値付きで取得する。存在しなければ None（GetParameters は
+/// 単一パラメータを取得する。存在しなければ None（GetParameters は
 /// 見つからない名前をエラーにせず InvalidParameters に分けるため）。
-pub async fn get_parameter_optional(client: &Client, name: &str) -> Result<Option<String>> {
+pub async fn get_parameter_optional(client: &Client, name: &str) -> Result<Option<Parameter>> {
     let out = client
         .get_parameters()
         .set_names(Some(vec![name.to_string()]))
@@ -238,12 +238,7 @@ pub async fn get_parameter_optional(client: &Client, name: &str) -> Result<Optio
         .send()
         .await
         .context("get_parameters (manifest)")?;
-    Ok(out
-        .parameters
-        .unwrap_or_default()
-        .into_iter()
-        .next()
-        .and_then(|p| p.value))
+    Ok(out.parameters.unwrap_or_default().into_iter().next())
 }
 
 pub async fn delete_parameters_batched(client: &Client, names: &[String]) -> Result<Vec<String>> {
@@ -307,7 +302,10 @@ mod tests {
 
     #[test]
     fn env_key_to_ssm_tail_lowercases_and_dasheses() {
-        assert_eq!(env_key_to_ssm_tail("KINTONE_API_TOKEN"), "kintone-api-token");
+        assert_eq!(
+            env_key_to_ssm_tail("KINTONE_API_TOKEN"),
+            "kintone-api-token"
+        );
         assert_eq!(env_key_to_ssm_tail("PTOWN_PASS"), "ptown-pass");
         assert_eq!(env_key_to_ssm_tail("A"), "a");
     }

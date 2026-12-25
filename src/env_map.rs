@@ -1,5 +1,6 @@
 use anyhow::{Context, Result, anyhow, bail};
 use aws_sdk_ssm::Client;
+use aws_sdk_ssm::types::ParameterType;
 use colored::Colorize;
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
@@ -7,8 +8,8 @@ use std::path::Path;
 use crate::app::app_prefix;
 use crate::config::{prefix_root, shared_prefix};
 use crate::ssm::{
-    get_parameter_optional, get_parameters_by_names, get_parameters_by_path, names_filtered_by_tags,
-    ssm_name_to_env_key, ssm_name_to_env_key_from_root,
+    get_parameter_optional, get_parameters_by_names, get_parameters_by_path,
+    names_filtered_by_tags, ssm_name_to_env_key, ssm_name_to_env_key_from_root,
 };
 
 /// マニフェストの SSM パラメータ名（<root>/ssmm/manifest）。値は JSON:
@@ -17,11 +18,52 @@ pub fn manifest_param_name() -> String {
     format!("{}/ssmm/manifest", crate::config::prefix_root())
 }
 
-/// マニフェストから指定アプリ分のパラメータ名を集める（重複は除去）。
-pub fn manifest_paths_for_apps(content: &str, apps: &[String]) -> Result<Vec<String>> {
+const FORBIDDEN_ENV_KEYS: &[&str] = &[
+    "LD_PRELOAD",
+    "LD_LIBRARY_PATH",
+    "PATH",
+    "BASH_ENV",
+    "ENV",
+    "PYTHONPATH",
+    "NODE_OPTIONS",
+    "RUBYOPT",
+    "PERL5OPT",
+    "GCONV_PATH",
+];
+
+/// マニフェストに書かれたパラメータ名を検証する。
+/// `<prefix>/<namespace>/<key>` の形のみ許可し、危険な env キーを拒否する。
+pub fn validate_manifest_path(path: &str, prefix: &str) -> Result<()> {
+    let root = prefix.trim_end_matches('/');
+    let rest = path
+        .strip_prefix(&format!("{root}/"))
+        .ok_or_else(|| anyhow!("manifest parameter {} is outside prefix {}", path, root))?;
+    let parts: Vec<&str> = rest.split('/').collect();
+    if parts.len() != 2 || parts.iter().any(|s| s.is_empty()) || parts[0] == "shared" {
+        bail!(
+            "manifest parameter {} must have shape <prefix>/<namespace>/<key>",
+            path
+        );
+    }
+    let key = ssm_name_to_env_key_from_root(path, root);
+    if key.is_empty() || FORBIDDEN_ENV_KEYS.contains(&key.as_str()) {
+        bail!(
+            "manifest parameter {} maps to forbidden environment variable {}",
+            path,
+            key
+        );
+    }
+    Ok(())
+}
+
+/// マニフェストから指定アプリ分のパラメータ名を集める（検証・重複除去つき）。
+pub fn manifest_paths_for_apps(
+    content: &str,
+    apps: &[String],
+    prefix: &str,
+) -> Result<Vec<String>> {
     #[derive(serde::Deserialize)]
     struct Manifest {
-        #[serde(default)]
         apps: BTreeMap<String, Vec<String>>,
     }
     let manifest: Manifest =
@@ -29,12 +71,38 @@ pub fn manifest_paths_for_apps(content: &str, apps: &[String]) -> Result<Vec<Str
     let mut out: Vec<String> = Vec::new();
     for app in apps {
         if let Some(paths) = manifest.apps.get(app) {
-            out.extend(paths.iter().cloned());
+            for path in paths {
+                validate_manifest_path(path, prefix)?;
+                out.push(path.clone());
+            }
         }
     }
     out.sort();
     out.dedup();
     Ok(out)
+}
+
+/// overlay (tag/manifest) 内の env key 衝突と shared との衝突を検出する。
+/// overlay_pairs は環境キーが決定的になるようパラメータ名順で渡す。
+fn overlay_conflicts(
+    shared_keys: &HashSet<String>,
+    overlay_pairs: &[(String, String)],
+) -> (Vec<String>, Vec<String>) {
+    let mut shared_overridden: Vec<String> = Vec::new();
+    let mut owners: BTreeMap<&str, &str> = BTreeMap::new();
+    let mut overlay_overridden: Vec<String> = Vec::new();
+    for (name, key) in overlay_pairs {
+        if shared_keys.contains(key) {
+            shared_overridden.push(key.clone());
+        }
+        if let Some(prev) = owners.get(key.as_str()) {
+            overlay_overridden.push(format!("{} ({} <- {})", key, prev, name));
+        }
+        owners.insert(key.as_str(), name.as_str());
+    }
+    shared_overridden.sort();
+    shared_overridden.dedup();
+    (shared_overridden, overlay_overridden)
 }
 
 pub fn read_env_file(path: &Path) -> Result<Vec<(String, String)>> {
@@ -126,8 +194,11 @@ pub async fn build_env_map(
     let app_prefixes: Vec<String> = apps.iter().map(|a| app_prefix(a)).collect();
 
     // 各 app の fetch + shared + tag_names を並列化 (hot path)
-    let app_fetches =
-        futures::future::try_join_all(app_prefixes.iter().map(|p| get_parameters_by_path(client, p)));
+    let app_fetches = futures::future::try_join_all(
+        app_prefixes
+            .iter()
+            .map(|p| get_parameters_by_path(client, p)),
+    );
     let manifest_name = manifest_param_name();
     let (apps_params, shared_params, tag_names, manifest_content) = tokio::try_join!(
         app_fetches,
@@ -151,7 +222,16 @@ pub async fn build_env_map(
     // tag 由来とマニフェスト由来のオーバーレイパラメータをまとめる
     let mut overlay_names: Vec<String> = tag_names;
     match manifest_content {
-        Some(content) => overlay_names.extend(manifest_paths_for_apps(&content, apps)?),
+        Some(param) => {
+            if matches!(param.r#type(), Some(&ParameterType::SecureString)) {
+                bail!(
+                    "manifest parameter {} must be String (not SecureString)",
+                    manifest_name
+                );
+            }
+            let content = param.value().unwrap_or_default();
+            overlay_names.extend(manifest_paths_for_apps(content, apps, prefix_root())?);
+        }
         None => eprintln!(
             "{} manifest {} not found (overlay manifest not applied)",
             "warning:".yellow().bold(),
@@ -172,7 +252,30 @@ pub async fn build_env_map(
         .into_iter()
         .filter(|n| !already.contains(n.as_str()))
         .collect();
-    let tag_params = get_parameters_by_names(client, &tag_param_names).await?;
+    let mut tag_params = get_parameters_by_names(client, &tag_param_names).await?;
+    tag_params.sort_by(|a, b| a.name().cmp(&b.name()));
+
+    let label = if strict {
+        "error:".red().bold()
+    } else {
+        "warning:".yellow().bold()
+    };
+    let mut total_conflicts = 0usize;
+    let found_names: HashSet<&str> = tag_params.iter().filter_map(|p| p.name()).collect();
+    let missing_names: Vec<&str> = tag_param_names
+        .iter()
+        .filter(|n| !found_names.contains(n.as_str()))
+        .map(String::as_str)
+        .collect();
+    if !missing_names.is_empty() {
+        total_conflicts += missing_names.len();
+        eprintln!(
+            "{} {} overlay parameter(s) not found: {}",
+            label,
+            missing_names.len(),
+            missing_names.join(", ")
+        );
+    }
 
     let all_apps_empty = apps_params.iter().all(|p| p.is_empty());
     if all_apps_empty && shared_params.is_empty() && tag_params.is_empty() {
@@ -198,6 +301,15 @@ pub async fn build_env_map(
         shared_keys.insert(key.clone());
         merged.insert(key, value);
     }
+    let overlay_pairs: Vec<(String, String)> = tag_params
+        .iter()
+        .map(|p| {
+            let name = p.name().unwrap_or_default().to_string();
+            let key = ssm_name_to_env_key_from_root(&name, prefix_root());
+            (name, key)
+        })
+        .collect();
+    let (shared_by_overlay, overlay_overridden) = overlay_conflicts(&shared_keys, &overlay_pairs);
     for p in &tag_params {
         let key = ssm_name_to_env_key_from_root(p.name().unwrap_or_default(), prefix_root());
         let value = p.value().unwrap_or_default().to_string();
@@ -217,10 +329,8 @@ pub async fn build_env_map(
     }
 
     // conflict 検出: shared/tag が後続 app に上書きされたか、app[i] が app[j>i] に上書きされたか
-    let union_app_keys: HashSet<&String> = per_app_keys
-        .iter()
-        .flat_map(|(_, s)| s.iter())
-        .collect();
+    let union_app_keys: HashSet<&String> =
+        per_app_keys.iter().flat_map(|(_, s)| s.iter()).collect();
 
     let shared_by_app: Vec<&String> = union_app_keys
         .iter()
@@ -248,13 +358,24 @@ pub async fn build_env_map(
         }
     }
 
-    let label = if strict {
-        "error:".red().bold()
-    } else {
-        "warning:".yellow().bold()
-    };
-    let mut total_conflicts = 0usize;
-
+    if !shared_by_overlay.is_empty() {
+        total_conflicts += shared_by_overlay.len();
+        eprintln!(
+            "{} {} shared key(s) overridden by overlay: {}",
+            label,
+            shared_by_overlay.len(),
+            shared_by_overlay.join(", ")
+        );
+    }
+    if !overlay_overridden.is_empty() {
+        total_conflicts += overlay_overridden.len();
+        eprintln!(
+            "{} {} overlay key(s) overridden by another overlay: {}",
+            label,
+            overlay_overridden.len(),
+            overlay_overridden.join(", ")
+        );
+    }
     if !shared_by_app.is_empty() {
         let mut names: Vec<&str> = shared_by_app.iter().map(|s| s.as_str()).collect();
         names.sort();
@@ -290,10 +411,7 @@ pub async fn build_env_map(
     }
 
     if strict && total_conflicts > 0 {
-        bail!(
-            "aborted by --strict due to {} conflict(s)",
-            total_conflicts
-        );
+        bail!("aborted by --strict due to {} conflict(s)", total_conflicts);
     }
 
     let app_params_counts = apps
@@ -320,7 +438,7 @@ mod tests {
     fn manifest_paths_selects_apps_and_dedups() {
         let content = r#"{"apps":{"a":["/amu-revo/x/k1","/amu-revo/x/k2"],"b":["/amu-revo/x/k2","/amu-revo/y/k3"]}}"#;
         let apps = vec!["a".to_string(), "b".to_string()];
-        let paths = manifest_paths_for_apps(content, &apps).unwrap();
+        let paths = manifest_paths_for_apps(content, &apps, "/amu-revo").unwrap();
         assert_eq!(
             paths,
             vec![
@@ -335,13 +453,53 @@ mod tests {
     fn manifest_paths_unknown_app_is_empty() {
         let content = r#"{"apps":{"a":["/amu-revo/x/k1"]}}"#;
         let apps = vec!["missing".to_string()];
-        assert!(manifest_paths_for_apps(content, &apps).unwrap().is_empty());
+        assert!(
+            manifest_paths_for_apps(content, &apps, "/amu-revo")
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]
     fn manifest_paths_rejects_invalid_json() {
-        let err = manifest_paths_for_apps("not json", &["a".to_string()]).unwrap_err();
+        let err = manifest_paths_for_apps("not json", &["a".to_string()], "/amu-revo").unwrap_err();
         assert!(err.to_string().contains("parse ssmm manifest"));
+    }
+
+    #[test]
+    fn manifest_paths_rejects_missing_apps_field() {
+        let err = manifest_paths_for_apps(r#"{}"#, &["a".to_string()], "/amu-revo").unwrap_err();
+        assert!(err.to_string().contains("parse ssmm manifest"));
+    }
+
+    #[test]
+    fn manifest_paths_rejects_outside_prefix_and_bad_shape() {
+        for content in [
+            r#"{"apps":{"a":["/other/x/k1"]}}"#,
+            r#"{"apps":{"a":["/amu-revo/onlykey"]}}"#,
+            r#"{"apps":{"a":["/amu-revo/x/y/z"]}}"#,
+            r#"{"apps":{"a":["/amu-revo/shared/k1"]}}"#,
+            r#"{"apps":{"a":["/amu-revo/x/ld-preload"]}}"#,
+        ] {
+            let err =
+                manifest_paths_for_apps(content, &["a".to_string()], "/amu-revo").unwrap_err();
+            assert!(!err.to_string().is_empty());
+        }
+    }
+
+    #[test]
+    fn overlay_conflicts_detects_shared_and_overlay_collisions() {
+        let shared_keys: HashSet<String> = ["FOO".to_string()].into_iter().collect();
+        let pairs = vec![
+            ("/amu-revo/a/foo".to_string(), "FOO".to_string()),
+            ("/amu-revo/a/bar".to_string(), "BAR".to_string()),
+            ("/amu-revo/b/bar".to_string(), "BAR".to_string()),
+        ];
+        let (shared, overlay) = overlay_conflicts(&shared_keys, &pairs);
+        assert_eq!(shared, vec!["FOO".to_string()]);
+        assert_eq!(overlay.len(), 1);
+        assert!(overlay[0].contains("/amu-revo/a/bar"));
+        assert!(overlay[0].contains("/amu-revo/b/bar"));
     }
 
     #[test]
@@ -418,7 +576,10 @@ mod tests {
             shared_params_count: 0,
             tag_params_count: 0,
         };
-        assert_eq!(me.apps_label(), "apps=knowledge-bot-common:17,knowledge-bot-soumu:3");
+        assert_eq!(
+            me.apps_label(),
+            "apps=knowledge-bot-common:17,knowledge-bot-soumu:3"
+        );
     }
 
     #[test]

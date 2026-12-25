@@ -129,7 +129,7 @@ ssmm exec --app myapp --include-tag shared=true -- python -m myapp
 # duplication. Same --app syntax on `sync` and `list`.
 ssmm exec --app knowledge-bot-common --app knowledge-bot-soumu -- /app/bin
 # stderr: ssmm: exec /app/bin with 20 variables (apps=knowledge-bot-common:17,knowledge-bot-soumu:3, shared=0, tag=0)
-# Precedence (low → high): shared < include-tag < apps[0] < apps[1] < ... < apps[N]
+# Precedence (low → high): shared < include-tag/manifest < apps[0] < apps[1] < ... < apps[N]
 # --strict makes any cross-layer collision (incl. app-vs-app) exit non-zero.
 
 # Show one
@@ -326,8 +326,14 @@ requested `--app` (or the CWD basename), with the same precedence as
 parameter is missing, ssmm warns on stderr and continues without overlays.
 
 Generate/update the manifest from `use-<app>=1` tags on overlay parameters
-with `scripts/gen_manifest.py` (see its `--help`). Adding a new app just
-requires tagging the parameter and regenerating the manifest.
+with `scripts/gen_manifest.py` (see its `--help`). It discovers overlay
+parameters via the Resource Groups Tagging API, prints the diff, defaults to a
+dry-run (`--apply` writes SSM), and refuses destructive removals or >4KB
+manifests without `--force`. The manifest parameter must be **String** (not
+SecureString). Every runtime role that calls `ssmm exec`/`sync` needs
+`ssm:GetParameters` on `<prefix>/ssmm/manifest`, and whoever regenerates the
+manifest needs `tag:GetResources`; treat `use-*` tag write access as manifest
+write access.
 
 ## Auto-detection
 

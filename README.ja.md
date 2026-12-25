@@ -118,7 +118,7 @@ ssmm exec --app myapp --include-tag shared=true -- python -m myapp
 # 「common base + variant overlay」を重複なしで表現できる。`sync` / `list` も同じ構文。
 ssmm exec --app knowledge-bot-common --app knowledge-bot-soumu -- /app/bin
 # stderr: ssmm: exec /app/bin with 20 variables (apps=knowledge-bot-common:17,knowledge-bot-soumu:3, shared=0, tag=0)
-# 優先度 (低 → 高): shared < include-tag < apps[0] < apps[1] < ... < apps[N]
+# 優先度 (低 → 高): shared < include-tag/manifest < apps[0] < apps[1] < ... < apps[N]
 # --strict で layer 間衝突 (app 同士含む) があれば exit 非 0。
 
 # 1 件を表示
@@ -286,8 +286,14 @@ ssmm sync --include-tag shared=true
 stderr に警告を出してオーバーレイなしで続行します。
 
 `use-<app>=1` タグからマニフェストを生成・更新するには
-`scripts/gen_manifest.py` を使います（`--help` 参照）。新しいアプリは
-パラメータにタグを付けてマニフェストを再生成するだけです。
+`scripts/gen_manifest.py` を使います（`--help` 参照）。Resource Groups
+Tagging API でオーバーレイ用パラメータを自動検出し差分を表示、既定は
+dry-run です（書込は `--apply`）。削除を伴う変更や空 manifest・4KB 超は
+`--force` なしで中止します。manifest パラメータは **String**（SecureString
+不可）にしてください。`ssmm exec`/`sync` を実行する全ロールに
+`<prefix>/ssmm/manifest` の `ssm:GetParameters` が必要で、再生成する人には
+`tag:GetResources` が必要です。`use-*` タグの書込権限は manifest の書込権限と
+みなしてください。
 
 ## 自動検出
 
