@@ -90,12 +90,16 @@ pub enum Command {
     },
     /// List all app namespaces under the configured prefix with parameter counts
     Dirs,
-    /// Sync SSM -> .env (app + /<prefix>/shared/* + tagged overlays).
+    /// Sync SSM -> .env (app + /<prefix>/shared/* + manifest/tagged overlays).
+    ///
+    /// Overlay parameters listed for each requested app in
+    /// <prefix>/ssmm/manifest (JSON: {"apps":{"<app>":["<full parameter name>",...]}})
+    /// are loaded automatically; --include-tag is optional for extra tag matches.
     ///
     /// `--app` is repeatable. Multiple `--app a --app b` merge in the
     /// order given (last wins on key collisions), which lets a variant
     /// overlay a common base — e.g. `--app knowledge-bot-common --app
-    /// knowledge-bot-soumu`. Precedence: shared < include-tag < apps[0]
+    /// knowledge-bot-soumu`. Precedence: shared < include-tag/manifest < apps[0]
     /// < apps[1] < ... < apps[N]. With `--strict`, any collision between
     /// layers exits non-zero.
     Sync {
@@ -106,7 +110,7 @@ pub enum Command {
         /// Skip /<prefix>/shared/* overlay (default: included)
         #[arg(long)]
         no_shared: bool,
-        /// Also include parameters matching tag (repeatable)
+        /// Also include parameters matching tag (repeatable; manifest overlays load automatically)
         #[arg(long = "include-tag", action = ArgAction::Append, value_name = "KEY=VALUE")]
         include_tags: Vec<String>,
         /// Exit with non-zero status on any cross-layer key collision
@@ -133,20 +137,22 @@ pub enum Command {
     /// Exec a command with SSM parameters injected as env vars (no .env on disk).
     ///
     /// Resolves parameters the same way as `sync` (app + shared overlay +
-    /// include-tag overlay), then replaces the current process with the given
-    /// command (execvp). Values never touch the filesystem. Parent environment
-    /// variables are inherited; SSM values overlay them.
+    /// manifest/include-tag overlay), then replaces the current process with the
+    /// given command (execvp). Overlay parameters listed in
+    /// <prefix>/ssmm/manifest are loaded automatically for the requested apps.
+    /// Values never touch the filesystem. Parent environment variables are
+    /// inherited; SSM values overlay them.
     ///
     /// `--app` is repeatable. `--app common --app soumu` merges both,
     /// with `soumu` overriding `common` on key collisions (last wins).
-    /// Precedence: shared < include-tag < apps[0] < apps[1] < ... < apps[N].
+    /// Precedence: shared < include-tag/manifest < apps[0] < apps[1] < ... < apps[N].
     Exec {
         #[arg(long = "app", action = ArgAction::Append, value_name = "APP")]
         apps: Vec<String>,
         /// Skip /<prefix>/shared/* overlay (default: included)
         #[arg(long)]
         no_shared: bool,
-        /// Also include parameters matching tag (repeatable)
+        /// Also include parameters matching tag (repeatable; manifest overlays load automatically)
         #[arg(long = "include-tag", action = ArgAction::Append, value_name = "KEY=VALUE")]
         include_tags: Vec<String>,
         /// Exit with non-zero status on any cross-layer key collision

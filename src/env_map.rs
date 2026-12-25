@@ -150,8 +150,13 @@ pub async fn build_env_map(
 
     // tag 由来とマニフェスト由来のオーバーレイパラメータをまとめる
     let mut overlay_names: Vec<String> = tag_names;
-    if let Some(content) = manifest_content {
-        overlay_names.extend(manifest_paths_for_apps(&content, apps)?);
+    match manifest_content {
+        Some(content) => overlay_names.extend(manifest_paths_for_apps(&content, apps)?),
+        None => eprintln!(
+            "{} manifest {} not found (overlay manifest not applied)",
+            "warning:".yellow().bold(),
+            manifest_name
+        ),
     }
     overlay_names.sort();
     overlay_names.dedup();

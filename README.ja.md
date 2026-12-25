@@ -269,7 +269,25 @@ ssmm sync --include-tag shared=true
 ```
 
 同じキー名が複数レイヤーに現れたときの優先順位:
-**app > include-tag > shared**。衝突は stderr にログ出力されます。
+**app > include-tag/manifest > shared**。衝突は stderr にログ出力されます。
+
+### マニフェストオーバーレイ (`<prefix>/ssmm/manifest`)
+
+全アプリには見せたくない用途別オーバーレイは、SSM の
+`<prefix>/ssmm/manifest` に JSON で置きます:
+
+```json
+{"apps":{"myapp":["/myteam/overlay-a/foo","/myteam/overlay-b/bar"]}}
+```
+
+`ssmm exec` / `ssmm sync` は `--app`（または CWD basename）で要求されたアプリの
+リストを自動で読み込みます。優先度は `--include-tag` と同じです。
+ユニットに `--include-tag` を書く必要はありません。マニフェストが無い場合は
+stderr に警告を出してオーバーレイなしで続行します。
+
+`use-<app>=1` タグからマニフェストを生成・更新するには
+`scripts/gen_manifest.py` を使います（`--help` 参照）。新しいアプリは
+パラメータにタグを付けてマニフェストを再生成するだけです。
 
 ## 自動検出
 

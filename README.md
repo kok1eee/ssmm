@@ -309,7 +309,25 @@ ssmm sync --include-tag shared=true
 ```
 
 Precedence when the same key name appears in multiple layers:
-**app > include-tag > shared**. Conflicts are logged to stderr.
+**app > include-tag/manifest > shared**. Conflicts are logged to stderr.
+
+### Manifest overlays (`<prefix>/ssmm/manifest`)
+
+For app-specific overlays that should not be visible to every app, store a
+JSON manifest in SSM at `<prefix>/ssmm/manifest`:
+
+```json
+{"apps":{"myapp":["/myteam/overlay-a/foo","/myteam/overlay-b/bar"]}}
+```
+
+`ssmm exec` / `ssmm sync` load the listed parameters automatically for every
+requested `--app` (or the CWD basename), with the same precedence as
+`--include-tag`. Units no longer need `--include-tag` flags. If the manifest
+parameter is missing, ssmm warns on stderr and continues without overlays.
+
+Generate/update the manifest from `use-<app>=1` tags on overlay parameters
+with `scripts/gen_manifest.py` (see its `--help`). Adding a new app just
+requires tagging the parameter and regenerating the manifest.
 
 ## Auto-detection
 
