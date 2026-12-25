@@ -157,7 +157,7 @@ pub struct MergedEnv {
     /// 各 app の (name, fetched_count) を指定順で保持。単一 app 時は len=1。
     pub app_params_counts: Vec<(String, usize)>,
     pub shared_params_count: usize,
-    pub tag_params_count: usize,
+    pub overlay_params_count: usize,
 }
 
 impl MergedEnv {
@@ -181,6 +181,7 @@ pub async fn build_env_map(
     client: &Client,
     apps: &[String],
     no_shared: bool,
+    no_manifest: bool,
     include_tags: &[(String, String)],
     strict: bool,
 ) -> Result<MergedEnv> {
@@ -216,7 +217,13 @@ pub async fn build_env_map(
                 names_filtered_by_tags(client, include_tags, Some(prefix_root())).await
             }
         },
-        get_parameter_optional(client, &manifest_name)
+        async {
+            if no_manifest {
+                Ok(None)
+            } else {
+                get_parameter_optional(client, &manifest_name).await
+            }
+        }
     )?;
 
     // tag 由来とマニフェスト由来のオーバーレイパラメータをまとめる
@@ -232,11 +239,12 @@ pub async fn build_env_map(
             let content = param.value().unwrap_or_default();
             overlay_names.extend(manifest_paths_for_apps(content, apps, prefix_root())?);
         }
-        None => eprintln!(
-            "{} manifest {} not found (overlay manifest not applied)",
+        None if !no_manifest => eprintln!(
+            "{} manifest {} not found (overlay manifest not applied; use --no-manifest to silence)",
             "warning:".yellow().bold(),
             manifest_name
         ),
+        None => {}
     }
     overlay_names.sort();
     overlay_names.dedup();
@@ -280,9 +288,10 @@ pub async fn build_env_map(
     let all_apps_empty = apps_params.iter().all(|p| p.is_empty());
     if all_apps_empty && shared_params.is_empty() && tag_params.is_empty() {
         bail!(
-            "no parameters found (apps={:?}, shared={}, include-tags={:?})",
+            "no parameters found (apps={:?}, shared={}, manifest={}, include-tags={:?})",
             apps,
             want_shared,
+            !no_manifest,
             include_tags
         );
     }
@@ -424,7 +433,7 @@ pub async fn build_env_map(
         map: merged,
         app_params_counts,
         shared_params_count: shared_params.len(),
-        tag_params_count: tag_params.len(),
+        overlay_params_count: tag_params.len(),
     })
 }
 
@@ -560,7 +569,7 @@ mod tests {
             map: BTreeMap::new(),
             app_params_counts: vec![("hikken-schedule".to_string(), 5)],
             shared_params_count: 0,
-            tag_params_count: 0,
+            overlay_params_count: 0,
         };
         assert_eq!(me.apps_label(), "app=5");
     }
@@ -574,7 +583,7 @@ mod tests {
                 ("knowledge-bot-soumu".to_string(), 3),
             ],
             shared_params_count: 0,
-            tag_params_count: 0,
+            overlay_params_count: 0,
         };
         assert_eq!(
             me.apps_label(),
@@ -588,7 +597,7 @@ mod tests {
             map: BTreeMap::new(),
             app_params_counts: vec![],
             shared_params_count: 0,
-            tag_params_count: 0,
+            overlay_params_count: 0,
         };
         assert_eq!(me.apps_label(), "app=0");
     }

@@ -71,24 +71,50 @@ async fn main() -> Result<()> {
             apps,
             out,
             no_shared,
+            no_manifest,
             include_tags,
             strict,
-        } => commands::sync::cmd_sync(&client, apps, out, no_shared, include_tags, strict).await,
+        } => {
+            commands::sync::cmd_sync(
+                &client,
+                apps,
+                out,
+                no_shared,
+                no_manifest,
+                include_tags,
+                strict,
+            )
+            .await
+        }
         Command::Exec {
             apps,
             no_shared,
+            no_manifest,
             include_tags,
             strict,
             cmd,
-        } => commands::exec::cmd_exec(&client, apps, no_shared, include_tags, strict, cmd).await,
+        } => {
+            commands::exec::cmd_exec(
+                &client,
+                apps,
+                no_shared,
+                no_manifest,
+                include_tags,
+                strict,
+                cmd,
+            )
+            .await
+        }
         Command::MigrateToExec(args) => commands::migrate_to_exec::cmd_migrate_to_exec(args),
         Command::Migrate {
             old_prefix,
             new_prefix,
             delete_old,
             confirm,
-        } => commands::migrate::cmd_migrate(&client, old_prefix, new_prefix, delete_old, confirm)
-            .await,
+        } => {
+            commands::migrate::cmd_migrate(&client, old_prefix, new_prefix, delete_old, confirm)
+                .await
+        }
         Command::Check {
             duplicates,
             values,

@@ -21,8 +21,8 @@ impl SystemdScope {
         }
         match self {
             Self::User => {
-                let home = std::env::var("HOME")
-                    .map_err(|_| anyhow::anyhow!("HOME env not set"))?;
+                let home =
+                    std::env::var("HOME").map_err(|_| anyhow::anyhow!("HOME env not set"))?;
                 Ok(PathBuf::from(home)
                     .join(".config/systemd/user")
                     .join(format!("{}.d", unit)))
@@ -78,12 +78,7 @@ pub fn build_drop_in(
     // working_dir が指定されていれば --app を省略し、ssmm 側が CWD basename から解決する。
     let _ = writeln!(out, "ExecStart=");
     if working_dir.is_some() {
-        let _ = writeln!(
-            out,
-            "ExecStart={} exec -- {}",
-            ssmm_bin.display(),
-            exec_cmd
-        );
+        let _ = writeln!(out, "ExecStart={} exec -- {}", ssmm_bin.display(), exec_cmd);
         let _ = writeln!(
             out,
             "# app={} (omitted from ExecStart; resolved from WorkingDirectory basename)",
@@ -201,7 +196,9 @@ mod tests {
             &["/usr/bin/playwright install chromium".to_string()],
             Path::new("/home/ec2-user/.cargo/bin/ssmm"),
             "/amu-revo",
-            Some(Path::new("/home/ec2-user/amu-tazawa-scripts/hikken_schedule")),
+            Some(Path::new(
+                "/home/ec2-user/amu-tazawa-scripts/hikken_schedule",
+            )),
         );
         assert!(
             out.contains("WorkingDirectory=/home/ec2-user/amu-tazawa-scripts/hikken_schedule\n"),

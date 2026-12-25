@@ -11,12 +11,14 @@ pub async fn cmd_sync(
     apps: Vec<String>,
     out: PathBuf,
     no_shared: bool,
+    no_manifest: bool,
     raw_include_tags: Vec<String>,
     strict: bool,
 ) -> Result<()> {
     let apps = resolve_apps(apps)?;
     let include_tags = parse_tags(&raw_include_tags)?;
-    let merged = build_env_map(client, &apps, no_shared, &include_tags, strict).await?;
+    let merged =
+        build_env_map(client, &apps, no_shared, no_manifest, &include_tags, strict).await?;
 
     let body: String = merged
         .map
@@ -27,11 +29,11 @@ pub async fn cmd_sync(
     let existing = std::fs::read_to_string(&out).ok();
     if existing.as_deref() == Some(body.as_str()) {
         println!(
-            "ssmm: no change ({} variables; {}, shared={}, tag={})",
+            "ssmm: no change ({} variables; {}, shared={}, overlay={})",
             merged.map.len(),
             merged.apps_label(),
             merged.shared_params_count,
-            merged.tag_params_count
+            merged.overlay_params_count
         );
         return Ok(());
     }
@@ -41,12 +43,12 @@ pub async fn cmd_sync(
     std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
     std::fs::rename(&tmp, &out)?;
     println!(
-        "ssmm: wrote {} variables to {} ({}, shared={}, tag={})",
+        "ssmm: wrote {} variables to {} ({}, shared={}, overlay={})",
         merged.map.len(),
         out.display(),
         merged.apps_label(),
         merged.shared_params_count,
-        merged.tag_params_count
+        merged.overlay_params_count
     );
     Ok(())
 }

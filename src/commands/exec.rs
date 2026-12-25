@@ -8,13 +8,15 @@ pub async fn cmd_exec(
     client: &Client,
     apps: Vec<String>,
     no_shared: bool,
+    no_manifest: bool,
     raw_include_tags: Vec<String>,
     strict: bool,
     cmd_and_args: Vec<String>,
 ) -> Result<()> {
     let apps = resolve_apps(apps)?;
     let include_tags = parse_tags(&raw_include_tags)?;
-    let merged = build_env_map(client, &apps, no_shared, &include_tags, strict).await?;
+    let merged =
+        build_env_map(client, &apps, no_shared, no_manifest, &include_tags, strict).await?;
 
     // clap の `required = true, num_args = 1..` で保証されるため、空なら設計バグ
     let (program, args) = cmd_and_args
@@ -22,12 +24,12 @@ pub async fn cmd_exec(
         .expect("clap enforces at least one CMD argument");
 
     eprintln!(
-        "ssmm: exec {} with {} variables ({}, shared={}, tag={})",
+        "ssmm: exec {} with {} variables ({}, shared={}, overlay={})",
         program,
         merged.map.len(),
         merged.apps_label(),
         merged.shared_params_count,
-        merged.tag_params_count
+        merged.overlay_params_count
     );
 
     use std::os::unix::process::CommandExt;

@@ -63,7 +63,12 @@ fn format_onboard_plan(plan: &OnboardPlan) -> String {
         let _ = writeln!(out);
     }
 
-    let _ = writeln!(out, "# [1/2] put {} key(s) to {}:", plan.kvs.len(), plan.prefix);
+    let _ = writeln!(
+        out,
+        "# [1/2] put {} key(s) to {}:",
+        plan.kvs.len(),
+        plan.prefix
+    );
     let tag_str = if plan.extra_tags.is_empty() {
         format!("[app={}]", plan.app)
     } else {
@@ -145,7 +150,10 @@ pub async fn cmd_onboard(client: &Client, args: OnboardArgs) -> Result<()> {
         );
     }
     if kvs.is_empty() {
-        bail!("no key=value in {} after filtering empty values", env.display());
+        bail!(
+            "no key=value in {} after filtering empty values",
+            env.display()
+        );
     }
 
     let (plain_set, secure_set) = build_plain_secure_sets(plain_keys, secure_keys)?;
@@ -190,7 +198,10 @@ pub async fn cmd_onboard(client: &Client, args: OnboardArgs) -> Result<()> {
         })
         .ok_or_else(|| anyhow!("cannot resolve default ssmm bin path (HOME unset)"))?;
     if !resolved_ssmm_bin.is_absolute() {
-        bail!("--ssmm-bin must be an absolute path: {:?}", resolved_ssmm_bin);
+        bail!(
+            "--ssmm-bin must be an absolute path: {:?}",
+            resolved_ssmm_bin
+        );
     }
     let scope = if system {
         SystemdScope::System
@@ -257,10 +268,7 @@ pub async fn cmd_onboard(client: &Client, args: OnboardArgs) -> Result<()> {
     .context("SSM put failed; systemd step was not attempted")?;
 
     println!();
-    println!(
-        "{} writing systemd drop-in + daemon-reload",
-        "[2/2]".bold()
-    );
+    println!("{} writing systemd drop-in + daemon-reload", "[2/2]".bold());
     cmd_migrate_to_exec(MigrateToExecArgs {
         unit,
         app: app.clone(),

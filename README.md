@@ -112,7 +112,7 @@ ssmm list --tag env=prod
 # to git is the #1 foot-gun. See `Security model` → `git-history protection`
 # below; pair with gitleaks + lefthook so a slip never reaches the remote.
 ssmm sync --out ./.env
-# ssmm: wrote 10 variables to ./.env (app=10, shared=0, tag=0)
+# ssmm: wrote 10 variables to ./.env (app=10, shared=0, overlay=0)
 
 # Strict mode: exit non-zero if a shared / tag key is overridden by an app key
 # (good for systemd ExecStartPre — you want the service to FAIL, not silently diverge)
@@ -122,13 +122,13 @@ ssmm sync --out ./.env --strict
 # Parent env is inherited; SSM values overlay. Values never touch disk.
 ssmm exec -- ./run.sh --flag value       # use `--` so child flags aren't eaten
 ssmm exec --app myapp --include-tag shared=true -- python -m myapp
-# stderr: ssmm: exec ./run.sh with 10 variables (app=10, shared=0, tag=0)
+# stderr: ssmm: exec ./run.sh with 10 variables (app=10, shared=0, overlay=0)
 
 # Variant overlay — `--app` is repeatable. Later --app wins on key
 # collisions, so a "common" base + a variant overlay works without
 # duplication. Same --app syntax on `sync` and `list`.
 ssmm exec --app knowledge-bot-common --app knowledge-bot-soumu -- /app/bin
-# stderr: ssmm: exec /app/bin with 20 variables (apps=knowledge-bot-common:17,knowledge-bot-soumu:3, shared=0, tag=0)
+# stderr: ssmm: exec /app/bin with 20 variables (apps=knowledge-bot-common:17,knowledge-bot-soumu:3, shared=0, overlay=0)
 # Precedence (low → high): shared < include-tag/manifest < apps[0] < apps[1] < ... < apps[N]
 # --strict makes any cross-layer collision (incl. app-vs-app) exit non-zero.
 
@@ -324,6 +324,8 @@ JSON manifest in SSM at `<prefix>/ssmm/manifest`:
 requested `--app` (or the CWD basename), with the same precedence as
 `--include-tag`. Units no longer need `--include-tag` flags. If the manifest
 parameter is missing, ssmm warns on stderr and continues without overlays.
+Pass `--no-manifest` to `exec`/`sync` to skip the manifest entirely (also
+silences the missing warning).
 
 Generate/update the manifest from `use-<app>=1` tags on overlay parameters
 with `scripts/gen_manifest.py` (see its `--help`). It discovers overlay

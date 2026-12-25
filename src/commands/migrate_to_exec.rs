@@ -59,9 +59,7 @@ pub fn cmd_migrate_to_exec(args: MigrateToExecArgs) -> Result<()> {
             "# dry-run: would write {}",
             drop_in_path.display().to_string().bold()
         );
-        println!(
-            "# apply with: `ssmm migrate-to-exec ... --apply`  (writes file + daemon-reload)"
-        );
+        println!("# apply with: `ssmm migrate-to-exec ... --apply`  (writes file + daemon-reload)");
         println!(
             "# revert with: `rm {} && systemctl {} daemon-reload`",
             drop_in_path.display(),

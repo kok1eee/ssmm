@@ -102,7 +102,7 @@ ssmm list --tag env=prod
 
 # SSM → .env 同期 (systemd ExecStartPre 向け、mode 0600、冪等)
 ssmm sync --out ./.env
-# ssmm: wrote 10 variables to ./.env (app=10, shared=0, tag=0)
+# ssmm: wrote 10 variables to ./.env (app=10, shared=0, overlay=0)
 
 # strict モード: shared / tag キーが app キーに上書きされたら非ゼロ exit
 # (systemd ExecStartPre で有用 — 静かに分岐するより FAIL したい場面向け)
@@ -112,12 +112,12 @@ ssmm sync --out ./.env --strict
 # 親 env は継承され、SSM 値がオーバーレイする。値はディスクに触れない。
 ssmm exec -- ./run.sh --flag value       # `--` を付けて子のフラグが食われないように
 ssmm exec --app myapp --include-tag shared=true -- python -m myapp
-# stderr: ssmm: exec ./run.sh with 10 variables (app=10, shared=0, tag=0)
+# stderr: ssmm: exec ./run.sh with 10 variables (app=10, shared=0, overlay=0)
 
 # Variant overlay — `--app` は repeatable。後の --app が key 衝突時に勝つので、
 # 「common base + variant overlay」を重複なしで表現できる。`sync` / `list` も同じ構文。
 ssmm exec --app knowledge-bot-common --app knowledge-bot-soumu -- /app/bin
-# stderr: ssmm: exec /app/bin with 20 variables (apps=knowledge-bot-common:17,knowledge-bot-soumu:3, shared=0, tag=0)
+# stderr: ssmm: exec /app/bin with 20 variables (apps=knowledge-bot-common:17,knowledge-bot-soumu:3, shared=0, overlay=0)
 # 優先度 (低 → 高): shared < include-tag/manifest < apps[0] < apps[1] < ... < apps[N]
 # --strict で layer 間衝突 (app 同士含む) があれば exit 非 0。
 
@@ -283,7 +283,8 @@ ssmm sync --include-tag shared=true
 `ssmm exec` / `ssmm sync` は `--app`（または CWD basename）で要求されたアプリの
 リストを自動で読み込みます。優先度は `--include-tag` と同じです。
 ユニットに `--include-tag` を書く必要はありません。マニフェストが無い場合は
-stderr に警告を出してオーバーレイなしで続行します。
+stderr に警告を出してオーバーレイなしで続行します。`--no-manifest` を
+`exec`/`sync` に渡すとマニフェストを読み込まず、警告も出しません。
 
 `use-<app>=1` タグからマニフェストを生成・更新するには
 `scripts/gen_manifest.py` を使います（`--help` 参照）。Resource Groups

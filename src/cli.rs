@@ -110,6 +110,9 @@ pub enum Command {
         /// Skip /<prefix>/shared/* overlay (default: included)
         #[arg(long)]
         no_shared: bool,
+        /// Skip <prefix>/ssmm/manifest overlay and its missing warning
+        #[arg(long)]
+        no_manifest: bool,
         /// Also include parameters matching tag (repeatable; manifest overlays load automatically)
         #[arg(long = "include-tag", action = ArgAction::Append, value_name = "KEY=VALUE")]
         include_tags: Vec<String>,
@@ -152,6 +155,9 @@ pub enum Command {
         /// Skip /<prefix>/shared/* overlay (default: included)
         #[arg(long)]
         no_shared: bool,
+        /// Skip <prefix>/ssmm/manifest overlay and its missing warning
+        #[arg(long)]
+        no_manifest: bool,
         /// Also include parameters matching tag (repeatable; manifest overlays load automatically)
         #[arg(long = "include-tag", action = ArgAction::Append, value_name = "KEY=VALUE")]
         include_tags: Vec<String>,

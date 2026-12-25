@@ -116,13 +116,7 @@ pub fn format_entry(
     }
 }
 
-pub fn print_entry(
-    key: &str,
-    value: Option<&str>,
-    secure: bool,
-    mode: DisplayMode,
-    indent: &str,
-) {
+pub fn print_entry(key: &str, value: Option<&str>, secure: bool, mode: DisplayMode, indent: &str) {
     println!("{}", format_entry(key, value, secure, mode, indent));
 }
 
@@ -139,9 +133,18 @@ mod tests {
 
     #[test]
     fn format_entry_default_masks_securestring() {
-        let out = format_entry("API_KEY", Some("sk-secret-xyz"), true, DisplayMode::Default, "");
+        let out = format_entry(
+            "API_KEY",
+            Some("sk-secret-xyz"),
+            true,
+            DisplayMode::Default,
+            "",
+        );
         assert!(!out.contains("sk-secret"), "secret value leaked: {out}");
-        assert!(out.contains("API_KEY=***"), "expected masked output, got {out}");
+        assert!(
+            out.contains("API_KEY=***"),
+            "expected masked output, got {out}"
+        );
     }
 
     #[test]
@@ -161,12 +164,28 @@ mod tests {
 
     #[test]
     fn format_entry_keys_only_hides_value_for_both_types() {
-        let secure_out =
-            format_entry("API_KEY", Some("sk-secret"), true, DisplayMode::KeysOnly, "");
-        let plain_out =
-            format_entry("LOG_DIR", Some("/var/log"), false, DisplayMode::KeysOnly, "");
-        assert!(!secure_out.contains("="), "keys-only leaked value: {secure_out}");
-        assert!(!plain_out.contains("="), "keys-only leaked value: {plain_out}");
+        let secure_out = format_entry(
+            "API_KEY",
+            Some("sk-secret"),
+            true,
+            DisplayMode::KeysOnly,
+            "",
+        );
+        let plain_out = format_entry(
+            "LOG_DIR",
+            Some("/var/log"),
+            false,
+            DisplayMode::KeysOnly,
+            "",
+        );
+        assert!(
+            !secure_out.contains("="),
+            "keys-only leaked value: {secure_out}"
+        );
+        assert!(
+            !plain_out.contains("="),
+            "keys-only leaked value: {plain_out}"
+        );
         assert!(secure_out.contains("API_KEY"));
         assert!(plain_out.contains("LOG_DIR"));
     }

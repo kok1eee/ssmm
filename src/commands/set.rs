@@ -91,11 +91,7 @@ mod tests {
 
     #[test]
     fn accepts_plain_keys() {
-        validate_set_keys(&[
-            "SLACK_BOT_TOKEN".to_string(),
-            "API_KEY".to_string(),
-        ])
-        .unwrap();
+        validate_set_keys(&["SLACK_BOT_TOKEN".to_string(), "API_KEY".to_string()]).unwrap();
     }
 
     #[test]
@@ -118,11 +114,7 @@ mod tests {
 
     #[test]
     fn rejects_duplicate_keys() {
-        let err = validate_set_keys(&[
-            "FOO".to_string(),
-            "FOO".to_string(),
-        ])
-        .unwrap_err();
+        let err = validate_set_keys(&["FOO".to_string(), "FOO".to_string()]).unwrap_err();
         assert!(err.to_string().contains("duplicate"), "got: {}", err);
     }
 }
