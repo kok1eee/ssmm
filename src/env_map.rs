@@ -7,9 +7,35 @@ use std::path::Path;
 use crate::app::app_prefix;
 use crate::config::{prefix_root, shared_prefix};
 use crate::ssm::{
-    get_parameters_by_names, get_parameters_by_path, names_filtered_by_tags, ssm_name_to_env_key,
-    ssm_name_to_env_key_from_root,
+    get_parameter_optional, get_parameters_by_names, get_parameters_by_path, names_filtered_by_tags,
+    ssm_name_to_env_key, ssm_name_to_env_key_from_root,
 };
+
+/// マニフェストの SSM パラメータ名（<root>/ssmm/manifest）。値は JSON:
+/// {"apps": {"<app>": ["<full parameter name>", ...]}}
+pub fn manifest_param_name() -> String {
+    format!("{}/ssmm/manifest", crate::config::prefix_root())
+}
+
+/// マニフェストから指定アプリ分のパラメータ名を集める（重複は除去）。
+pub fn manifest_paths_for_apps(content: &str, apps: &[String]) -> Result<Vec<String>> {
+    #[derive(serde::Deserialize)]
+    struct Manifest {
+        #[serde(default)]
+        apps: BTreeMap<String, Vec<String>>,
+    }
+    let manifest: Manifest =
+        serde_json::from_str(content).context("parse ssmm manifest JSON (<root>/ssmm/manifest)")?;
+    let mut out: Vec<String> = Vec::new();
+    for app in apps {
+        if let Some(paths) = manifest.apps.get(app) {
+            out.extend(paths.iter().cloned());
+        }
+    }
+    out.sort();
+    out.dedup();
+    Ok(out)
+}
 
 pub fn read_env_file(path: &Path) -> Result<Vec<(String, String)>> {
     let content =
@@ -102,7 +128,8 @@ pub async fn build_env_map(
     // 各 app の fetch + shared + tag_names を並列化 (hot path)
     let app_fetches =
         futures::future::try_join_all(app_prefixes.iter().map(|p| get_parameters_by_path(client, p)));
-    let (apps_params, shared_params, tag_names) = tokio::try_join!(
+    let manifest_name = manifest_param_name();
+    let (apps_params, shared_params, tag_names, manifest_content) = tokio::try_join!(
         app_fetches,
         async {
             if want_shared {
@@ -117,17 +144,26 @@ pub async fn build_env_map(
             } else {
                 names_filtered_by_tags(client, include_tags, Some(prefix_root())).await
             }
-        }
+        },
+        get_parameter_optional(client, &manifest_name)
     )?;
 
-    // tag_names から app/shared と重複する name を除いた残りを取得
+    // tag 由来とマニフェスト由来のオーバーレイパラメータをまとめる
+    let mut overlay_names: Vec<String> = tag_names;
+    if let Some(content) = manifest_content {
+        overlay_names.extend(manifest_paths_for_apps(&content, apps)?);
+    }
+    overlay_names.sort();
+    overlay_names.dedup();
+
+    // overlay_names から app/shared と重複する name を除いた残りを取得
     let already: HashSet<&str> = apps_params
         .iter()
         .flatten()
         .chain(shared_params.iter())
         .filter_map(|p| p.name())
         .collect();
-    let tag_param_names: Vec<String> = tag_names
+    let tag_param_names: Vec<String> = overlay_names
         .into_iter()
         .filter(|n| !already.contains(n.as_str()))
         .collect();
@@ -274,6 +310,34 @@ mod tests {
     use super::*;
     use std::io::Write as IoWrite;
     use tempfile::NamedTempFile;
+
+    #[test]
+    fn manifest_paths_selects_apps_and_dedups() {
+        let content = r#"{"apps":{"a":["/amu-revo/x/k1","/amu-revo/x/k2"],"b":["/amu-revo/x/k2","/amu-revo/y/k3"]}}"#;
+        let apps = vec!["a".to_string(), "b".to_string()];
+        let paths = manifest_paths_for_apps(content, &apps).unwrap();
+        assert_eq!(
+            paths,
+            vec![
+                "/amu-revo/x/k1".to_string(),
+                "/amu-revo/x/k2".to_string(),
+                "/amu-revo/y/k3".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn manifest_paths_unknown_app_is_empty() {
+        let content = r#"{"apps":{"a":["/amu-revo/x/k1"]}}"#;
+        let apps = vec!["missing".to_string()];
+        assert!(manifest_paths_for_apps(content, &apps).unwrap().is_empty());
+    }
+
+    #[test]
+    fn manifest_paths_rejects_invalid_json() {
+        let err = manifest_paths_for_apps("not json", &["a".to_string()]).unwrap_err();
+        assert!(err.to_string().contains("parse ssmm manifest"));
+    }
 
     #[test]
     fn parse_tags_basic() {

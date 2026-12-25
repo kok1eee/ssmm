@@ -228,6 +228,24 @@ pub async fn get_parameters_by_names(client: &Client, names: &[String]) -> Resul
         .collect())
 }
 
+/// 単一パラメータを値付きで取得する。存在しなければ None（GetParameters は
+/// 見つからない名前をエラーにせず InvalidParameters に分けるため）。
+pub async fn get_parameter_optional(client: &Client, name: &str) -> Result<Option<String>> {
+    let out = client
+        .get_parameters()
+        .set_names(Some(vec![name.to_string()]))
+        .with_decryption(false)
+        .send()
+        .await
+        .context("get_parameters (manifest)")?;
+    Ok(out
+        .parameters
+        .unwrap_or_default()
+        .into_iter()
+        .next()
+        .and_then(|p| p.value))
+}
+
 pub async fn delete_parameters_batched(client: &Client, names: &[String]) -> Result<Vec<String>> {
     if names.is_empty() {
         return Ok(Vec::new());
