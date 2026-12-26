@@ -39,7 +39,7 @@ pub fn validate_manifest_path(path: &str, prefix: &str) -> Result<()> {
         .strip_prefix(&format!("{root}/"))
         .ok_or_else(|| anyhow!("manifest parameter {} is outside prefix {}", path, root))?;
     let parts: Vec<&str> = rest.split('/').collect();
-    if parts.len() != 2 || parts.iter().any(|s| s.is_empty()) || parts[0] == "shared" {
+    if parts.len() != 2 || parts.iter().any(|s| s.is_empty()) {
         bail!(
             "manifest parameter {} must have shape <prefix>/<namespace>/<key>",
             path
@@ -459,6 +459,13 @@ mod tests {
     }
 
     #[test]
+    fn manifest_paths_allows_shared_namespace_entry() {
+        let content = r#"{"apps":{"a":["/amu-revo/shared/k1"]}}"#;
+        let paths = manifest_paths_for_apps(content, &["a".to_string()], "/amu-revo").unwrap();
+        assert_eq!(paths, vec!["/amu-revo/shared/k1".to_string()]);
+    }
+
+    #[test]
     fn manifest_paths_unknown_app_is_empty() {
         let content = r#"{"apps":{"a":["/amu-revo/x/k1"]}}"#;
         let apps = vec!["missing".to_string()];
@@ -487,7 +494,6 @@ mod tests {
             r#"{"apps":{"a":["/other/x/k1"]}}"#,
             r#"{"apps":{"a":["/amu-revo/onlykey"]}}"#,
             r#"{"apps":{"a":["/amu-revo/x/y/z"]}}"#,
-            r#"{"apps":{"a":["/amu-revo/shared/k1"]}}"#,
             r#"{"apps":{"a":["/amu-revo/x/ld-preload"]}}"#,
         ] {
             let err =

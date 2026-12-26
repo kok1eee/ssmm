@@ -327,6 +327,8 @@ parameter is missing, ssmm warns on stderr and continues without overlays.
 Pass `--no-manifest` to `exec`/`sync` to skip the manifest entirely (also
 silences the missing warning).
 
+Manifest entries may also point to a single `/shared/<key>` parameter (e.g. `"myapp": ["/amu-revo/shared/kintone-api-token-5692"]`), which is useful with `--no-shared` to opt in to only specific shared values.
+
 The manifest source of truth lives in Git (in amu-revo:
 `amu-revo-infra/ssm/ssmm-manifest.json`, with namespace shorthand such as
 `"maruhan": ["slack-bot-d", "slack-webhook-c"]`). Deploy it with
