@@ -239,11 +239,19 @@ pub async fn build_env_map(
             let content = param.value().unwrap_or_default();
             overlay_names.extend(manifest_paths_for_apps(content, apps, prefix_root())?);
         }
-        None if !no_manifest => eprintln!(
-            "{} manifest {} not found (overlay manifest not applied; use --no-manifest to silence)",
-            "warning:".yellow().bold(),
-            manifest_name
-        ),
+        None if !no_manifest => {
+            if strict {
+                bail!(
+                    "manifest {} not found (run manifest deployment or pass --no-manifest)",
+                    manifest_name
+                );
+            }
+            eprintln!(
+                "{} manifest {} not found (overlay manifest not applied; use --no-manifest to silence)",
+                "warning:".yellow().bold(),
+                manifest_name
+            );
+        }
         None => {}
     }
     overlay_names.sort();

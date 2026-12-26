@@ -36,19 +36,21 @@ Other opinions baked in:
   `_endpoint`) map to `String`. **`_url` is NOT in the safe list** since
   URLs commonly embed credentials (e.g. `postgres://user:pass@host/db`,
   Slack webhook URLs) — URL-bearing keys stay `SecureString` by default.
-  Override per key with `--plain KEY` if you really need plaintext.
+  Override per key with `--plain-key KEY` if you really need plaintext.
 - Each parameter is automatically tagged `app=<app>` so you can filter
   cross-namespace by tag later.
 
 ## Install
 
-Requires Rust 1.77+ (or whatever supports `edition = "2024"`).
+Requires Rust 1.85+ (`edition = "2024"`).
+
+Download a static Linux binary from GitHub Releases (`ssmm-x86_64-unknown-linux-musl` / `ssmm-aarch64-unknown-linux-musl`) with its `.sha256`, or build from source:
 
 ```bash
-cargo install ssmm          # from crates.io
-# or
 cargo install --git https://github.com/kok1eee/ssmm
 ```
+
+(crates.io may lag behind the latest release.)
 
 Your IAM role needs: `ssm:PutParameter`, `ssm:GetParametersByPath`,
 `ssm:GetParameters`, `ssm:DescribeParameters`, `ssm:DeleteParameter(s)`,
@@ -327,16 +329,15 @@ parameter is missing, ssmm warns on stderr and continues without overlays.
 Pass `--no-manifest` to `exec`/`sync` to skip the manifest entirely (also
 silences the missing warning).
 
-Manifest entries may also point to a single `/shared/<key>` parameter (e.g. `"myapp": ["/myteam/shared/kintone-api-token-5692"]`), which is useful with `--no-shared` to opt in to only specific shared values.
+Manifest entries may also point to a single `/shared/<key>` parameter (e.g. `"myapp": ["/myteam/shared/api-token-1234"]`), which is useful with `--no-shared` to opt in to only specific shared values.
 
-The manifest source of truth lives in Git (in your infrastructure repo:
-`your-infra-repo/ssm/ssmm-manifest.json`, with namespace shorthand such as
-`"maruhan": ["slack-bot-d", "slack-webhook-c"]`). Deploy it with
-`your-infra-repo/scripts/deploy_ssmm_manifest.py` (dry-run by default,
-`--apply` writes SSM, diff shown, removals/empty/4KB need `--force` or abort).
-Tag-based discovery (`use-<app>=1`) is no longer used. The manifest parameter
+Manifest entries must be **fully resolved parameter paths** (no namespace shorthand):
+e.g. `"myapp": ["/myteam/myapp/kintone-api-token", "/myteam/shared/slack-webhook-url"]`.
+Keep the manifest in your infrastructure repository and deploy it to
+`<prefix>/ssmm/manifest` with your usual IaC/tooling. The manifest parameter
 must be **String** (not SecureString). Every runtime role that calls
 `ssmm exec`/`sync` needs `ssm:GetParameters` on `<prefix>/ssmm/manifest`.
+If the manifest is missing, `--strict` fails instead of warning.
 
 ## Auto-detection
 

@@ -36,13 +36,13 @@ AWS SSM Parameter Store をチームの `.env` ファイルの source of truth �
   `_endpoint`) のみ `String` にマップされます。**`_url` は safe list に含め
   ていません** — URL はよく credentials を埋め込む (例: `postgres://user:pass@host/db`、
   Slack webhook URL) ため、URL を含むキーはデフォルトで `SecureString` のまま。
-  本当に平文で保存したい場合はキー単位で `--plain KEY` で上書きしてください。
+  本当に平文で保存したい場合はキー単位で `--plain-key KEY` で上書きしてください。
 - 各 parameter には自動的に `app=<app>` タグが付与され、後から namespace を
   またいでタグで絞り込めます。
 
 ## インストール
 
-Rust 1.77+ (または `edition = "2024"` をサポートするバージョン) が必要。
+Rust 1.85+（`edition = "2024"`）が必要。
 
 ```bash
 cargo install ssmm          # crates.io から
@@ -286,14 +286,13 @@ ssmm sync --include-tag shared=true
 stderr に警告を出してオーバーレイなしで続行します。`--no-manifest` を
 `exec`/`sync` に渡すとマニフェストを読み込まず、警告も出しません。
 
-マニフェストの正本は Git にあります（運用リポジトリでは
-`your-infra-repo/ssm/ssmm-manifest.json`。`"maruhan": ["slack-bot-d", "slack-webhook-c"]`
-のような namespace 省略記法）。`your-infra-repo/scripts/deploy_ssmm_manifest.py`
-でデプロイします（既定 dry-run、`--apply` で SSM に書込、差分表示、削除・空・
-4KB 超は `--force` が必要または中止）。タグ `use-<app>=1` からの自動検出は
-使わなくなりました。manifest パラメータは **String**（SecureString 不可）に
+manifest の各要素は**解決済みの完全パス**で書いてください（namespace 省略記法は不可）:
+例 `"myapp": ["/myteam/myapp/kintone-api-token", "/myteam/shared/slack-webhook-url"]`。
+manifest は運用リポジトリで管理し、普段の IaC/デプロイ手段で
+`<prefix>/ssmm/manifest` に反映します。manifest パラメータは **String**（SecureString 不可）に
 してください。`ssmm exec`/`sync` を実行する全ロールに
 `<prefix>/ssmm/manifest` の `ssm:GetParameters` が必要です。
+manifest が無い場合、`--strict` では警告で続行せずエラーになります。
 
 ## 自動検出
 

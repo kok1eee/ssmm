@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.10.6
+
+- Fail under `--strict` when the overlay manifest is missing.
+- Documentation: fully resolved manifest paths, corrected CLI flag and Rust version.
+
 ## v0.10.5
 
 - Build release binaries against musl for static compatibility with Amazon Linux 2023.
