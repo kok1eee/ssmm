@@ -190,18 +190,16 @@ mod tests {
     fn build_drop_in_with_cwd_app_omits_app_flag_and_adds_working_dir() {
         // --cwd-app 指定時の挙動: WorkingDirectory= が入り、ExecStart から --app が消える
         let out = build_drop_in(
-            "hikken-schedule",
+            "myapp",
             "/usr/bin/uv run python main.py --mode bashtv",
             &[PathBuf::from("/home/ec2-user/.config/sdtab/env")],
             &["/usr/bin/playwright install chromium".to_string()],
             Path::new("/home/ec2-user/.cargo/bin/ssmm"),
-            "/amu-revo",
-            Some(Path::new(
-                "/home/ec2-user/amu-tazawa-scripts/hikken_schedule",
-            )),
+            "/myteam",
+            Some(Path::new("/home/ec2-user/scripts/myapp")),
         );
         assert!(
-            out.contains("WorkingDirectory=/home/ec2-user/amu-tazawa-scripts/hikken_schedule\n"),
+            out.contains("WorkingDirectory=/home/ec2-user/scripts/myapp\n"),
             "expected WorkingDirectory= line, got:\n{out}"
         );
         assert!(
@@ -216,7 +214,7 @@ mod tests {
             "--app must NOT appear in ExecStart when working_dir is set"
         );
         assert!(
-            out.contains("# app=hikken-schedule"),
+            out.contains("# app=myapp"),
             "app comment should record the omitted app for human readers"
         );
         // WorkingDirectory は EnvironmentFile= reset より前に来る

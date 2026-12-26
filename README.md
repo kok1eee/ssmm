@@ -200,10 +200,10 @@ ssmm migrate-to-exec ... --apply
   the drop-in's `WorkingDirectory=`.
 
   ```bash
-  cd ~/amu-tazawa-scripts/hikken_schedule       # CWD basename = hikken_schedule → app hikken-schedule
+  cd ~/scripts/myapp       # CWD basename = myapp → app myapp
   ssmm migrate-to-exec \
-    --unit sdtab-hikken-bashtv.service \
-    --app hikken-schedule \
+    --unit sdtab-myapp-sync.service \
+    --app myapp \
     --exec-cmd "/home/ec2-user/.local/share/mise/shims/uv run python main_spreadsheet.py --mode bashtv" \
     --pre-exec "/home/ec2-user/.local/bin/uv run playwright install chromium" \
     --cwd-app --apply
@@ -211,7 +211,7 @@ ssmm migrate-to-exec ... --apply
 
   Resulting drop-in `ExecStart=` becomes:
   ```
-  WorkingDirectory=/home/ec2-user/amu-tazawa-scripts/hikken_schedule
+  WorkingDirectory=/home/ec2-user/scripts/myapp
   ExecStart=/home/ec2-user/.cargo/bin/ssmm exec -- /home/ec2-user/.local/share/mise/shims/uv run python main_spreadsheet.py --mode bashtv
   ```
 
@@ -327,12 +327,12 @@ parameter is missing, ssmm warns on stderr and continues without overlays.
 Pass `--no-manifest` to `exec`/`sync` to skip the manifest entirely (also
 silences the missing warning).
 
-Manifest entries may also point to a single `/shared/<key>` parameter (e.g. `"myapp": ["/amu-revo/shared/kintone-api-token-5692"]`), which is useful with `--no-shared` to opt in to only specific shared values.
+Manifest entries may also point to a single `/shared/<key>` parameter (e.g. `"myapp": ["/myteam/shared/kintone-api-token-5692"]`), which is useful with `--no-shared` to opt in to only specific shared values.
 
-The manifest source of truth lives in Git (in amu-revo:
-`amu-revo-infra/ssm/ssmm-manifest.json`, with namespace shorthand such as
+The manifest source of truth lives in Git (in your infrastructure repo:
+`your-infra-repo/ssm/ssmm-manifest.json`, with namespace shorthand such as
 `"maruhan": ["slack-bot-d", "slack-webhook-c"]`). Deploy it with
-`amu-revo-infra/scripts/deploy_ssmm_manifest.py` (dry-run by default,
+`your-infra-repo/scripts/deploy_ssmm_manifest.py` (dry-run by default,
 `--apply` writes SSM, diff shown, removals/empty/4KB need `--force` or abort).
 Tag-based discovery (`use-<app>=1`) is no longer used. The manifest parameter
 must be **String** (not SecureString). Every runtime role that calls

@@ -286,9 +286,9 @@ ssmm sync --include-tag shared=true
 stderr に警告を出してオーバーレイなしで続行します。`--no-manifest` を
 `exec`/`sync` に渡すとマニフェストを読み込まず、警告も出しません。
 
-マニフェストの正本は Git にあります（amu-revo では
-`amu-revo-infra/ssm/ssmm-manifest.json`。`"maruhan": ["slack-bot-d", "slack-webhook-c"]`
-のような namespace 省略記法）。`amu-revo-infra/scripts/deploy_ssmm_manifest.py`
+マニフェストの正本は Git にあります（運用リポジトリでは
+`your-infra-repo/ssm/ssmm-manifest.json`。`"maruhan": ["slack-bot-d", "slack-webhook-c"]`
+のような namespace 省略記法）。`your-infra-repo/scripts/deploy_ssmm_manifest.py`
 でデプロイします（既定 dry-run、`--apply` で SSM に書込、差分表示、削除・空・
 4KB 超は `--force` が必要または中止）。タグ `use-<app>=1` からの自動検出は
 使わなくなりました。manifest パラメータは **String**（SecureString 不可）に

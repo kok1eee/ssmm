@@ -445,32 +445,33 @@ mod tests {
 
     #[test]
     fn manifest_paths_selects_apps_and_dedups() {
-        let content = r#"{"apps":{"a":["/amu-revo/x/k1","/amu-revo/x/k2"],"b":["/amu-revo/x/k2","/amu-revo/y/k3"]}}"#;
+        let content =
+            r#"{"apps":{"a":["/myteam/x/k1","/myteam/x/k2"],"b":["/myteam/x/k2","/myteam/y/k3"]}}"#;
         let apps = vec!["a".to_string(), "b".to_string()];
-        let paths = manifest_paths_for_apps(content, &apps, "/amu-revo").unwrap();
+        let paths = manifest_paths_for_apps(content, &apps, "/myteam").unwrap();
         assert_eq!(
             paths,
             vec![
-                "/amu-revo/x/k1".to_string(),
-                "/amu-revo/x/k2".to_string(),
-                "/amu-revo/y/k3".to_string(),
+                "/myteam/x/k1".to_string(),
+                "/myteam/x/k2".to_string(),
+                "/myteam/y/k3".to_string(),
             ]
         );
     }
 
     #[test]
     fn manifest_paths_allows_shared_namespace_entry() {
-        let content = r#"{"apps":{"a":["/amu-revo/shared/k1"]}}"#;
-        let paths = manifest_paths_for_apps(content, &["a".to_string()], "/amu-revo").unwrap();
-        assert_eq!(paths, vec!["/amu-revo/shared/k1".to_string()]);
+        let content = r#"{"apps":{"a":["/myteam/shared/k1"]}}"#;
+        let paths = manifest_paths_for_apps(content, &["a".to_string()], "/myteam").unwrap();
+        assert_eq!(paths, vec!["/myteam/shared/k1".to_string()]);
     }
 
     #[test]
     fn manifest_paths_unknown_app_is_empty() {
-        let content = r#"{"apps":{"a":["/amu-revo/x/k1"]}}"#;
+        let content = r#"{"apps":{"a":["/myteam/x/k1"]}}"#;
         let apps = vec!["missing".to_string()];
         assert!(
-            manifest_paths_for_apps(content, &apps, "/amu-revo")
+            manifest_paths_for_apps(content, &apps, "/myteam")
                 .unwrap()
                 .is_empty()
         );
@@ -478,13 +479,13 @@ mod tests {
 
     #[test]
     fn manifest_paths_rejects_invalid_json() {
-        let err = manifest_paths_for_apps("not json", &["a".to_string()], "/amu-revo").unwrap_err();
+        let err = manifest_paths_for_apps("not json", &["a".to_string()], "/myteam").unwrap_err();
         assert!(err.to_string().contains("parse ssmm manifest"));
     }
 
     #[test]
     fn manifest_paths_rejects_missing_apps_field() {
-        let err = manifest_paths_for_apps(r#"{}"#, &["a".to_string()], "/amu-revo").unwrap_err();
+        let err = manifest_paths_for_apps(r#"{}"#, &["a".to_string()], "/myteam").unwrap_err();
         assert!(err.to_string().contains("parse ssmm manifest"));
     }
 
@@ -492,12 +493,11 @@ mod tests {
     fn manifest_paths_rejects_outside_prefix_and_bad_shape() {
         for content in [
             r#"{"apps":{"a":["/other/x/k1"]}}"#,
-            r#"{"apps":{"a":["/amu-revo/onlykey"]}}"#,
-            r#"{"apps":{"a":["/amu-revo/x/y/z"]}}"#,
-            r#"{"apps":{"a":["/amu-revo/x/ld-preload"]}}"#,
+            r#"{"apps":{"a":["/myteam/onlykey"]}}"#,
+            r#"{"apps":{"a":["/myteam/x/y/z"]}}"#,
+            r#"{"apps":{"a":["/myteam/x/ld-preload"]}}"#,
         ] {
-            let err =
-                manifest_paths_for_apps(content, &["a".to_string()], "/amu-revo").unwrap_err();
+            let err = manifest_paths_for_apps(content, &["a".to_string()], "/myteam").unwrap_err();
             assert!(!err.to_string().is_empty());
         }
     }
@@ -506,15 +506,15 @@ mod tests {
     fn overlay_conflicts_detects_shared_and_overlay_collisions() {
         let shared_keys: HashSet<String> = ["FOO".to_string()].into_iter().collect();
         let pairs = vec![
-            ("/amu-revo/a/foo".to_string(), "FOO".to_string()),
-            ("/amu-revo/a/bar".to_string(), "BAR".to_string()),
-            ("/amu-revo/b/bar".to_string(), "BAR".to_string()),
+            ("/myteam/a/foo".to_string(), "FOO".to_string()),
+            ("/myteam/a/bar".to_string(), "BAR".to_string()),
+            ("/myteam/b/bar".to_string(), "BAR".to_string()),
         ];
         let (shared, overlay) = overlay_conflicts(&shared_keys, &pairs);
         assert_eq!(shared, vec!["FOO".to_string()]);
         assert_eq!(overlay.len(), 1);
-        assert!(overlay[0].contains("/amu-revo/a/bar"));
-        assert!(overlay[0].contains("/amu-revo/b/bar"));
+        assert!(overlay[0].contains("/myteam/a/bar"));
+        assert!(overlay[0].contains("/myteam/b/bar"));
     }
 
     #[test]
@@ -573,7 +573,7 @@ mod tests {
     fn apps_label_single() {
         let me = MergedEnv {
             map: BTreeMap::new(),
-            app_params_counts: vec![("hikken-schedule".to_string(), 5)],
+            app_params_counts: vec![("myapp".to_string(), 5)],
             shared_params_count: 0,
             overlay_params_count: 0,
         };
