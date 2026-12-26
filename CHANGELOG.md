@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.10.5
+
+- Build release binaries against musl for static compatibility with Amazon Linux 2023.
+
 ## v0.10.4
 
 - Split organization-specific examples/docs out of the public repository.
