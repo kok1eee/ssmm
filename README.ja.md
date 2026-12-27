@@ -271,28 +271,36 @@ ssmm sync --include-tag shared=true
 同じキー名が複数レイヤーに現れたときの優先順位:
 **app > include-tag/manifest > shared**。衝突は stderr にログ出力されます。
 
-### マニフェストオーバーレイ (`<prefix>/ssmm/manifest`)
+### マニフェストオーバーレイ (`<prefix>/ssmm/manifests/<app>`)
 
 全アプリには見せたくない用途別オーバーレイは、SSM の
-`<prefix>/ssmm/manifest` に JSON で置きます:
+`<prefix>/ssmm/manifests/<app>` にアプリ別 JSON で置きます:
 
 ```json
-{"apps":{"myapp":["/myteam/overlay-a/foo","/myteam/overlay-b/bar"]}}
+["/myteam/overlay-a/foo", "/myteam/overlay-b/bar"]
 ```
 
 `ssmm exec` / `ssmm sync` は `--app`（または CWD basename）で要求されたアプリの
 リストを自動で読み込みます。優先度は `--include-tag` と同じです。
-ユニットに `--include-tag` を書く必要はありません。マニフェストが無い場合は
-stderr に警告を出してオーバーレイなしで続行します。`--no-manifest` を
+ユニットに `--include-tag` を書く必要はありません。空配列 `[]` は
+「このアプリにオーバーレイ依存なし」を表す有効なマニフェストです。
+各要素は `/shared/<key>` への参照でもよく、`--no-shared` と併用して
+必要な shared 値だけを取り込めます。要素は**解決済みの完全パス**で書いてください
+（namespace 省略記法は不可）。
+
+アプリ別マニフェストが無いアプリは、旧集約マニフェスト
+`<prefix>/ssmm/manifest`（`{"apps":{"<app>":[...]}}`）へフォールバックします。
+旧マニフェストを読むのは、要求アプリのいずれかがアプリ別マニフェストを持たず、
+かつそのアプリのパラメータが ParameterNotFound のときだけです。JSON 不正・
+SecureString・API 権限エラーではフォールバックせず失敗します。どちらの
+マニフェストも無い場合、`--strict` ではエラーになります。`--no-manifest` を
 `exec`/`sync` に渡すとマニフェストを読み込まず、警告も出しません。
 
-manifest の各要素は**解決済みの完全パス**で書いてください（namespace 省略記法は不可）:
-例 `"myapp": ["/myteam/myapp/kintone-api-token", "/myteam/shared/slack-webhook-url"]`。
-manifest は運用リポジトリで管理し、普段の IaC/デプロイ手段で
-`<prefix>/ssmm/manifest` に反映します。manifest パラメータは **String**（SecureString 不可）に
-してください。`ssmm exec`/`sync` を実行する全ロールに
-`<prefix>/ssmm/manifest` の `ssm:GetParameters` が必要です。
-manifest が無い場合、`--strict` では警告で続行せずエラーになります。
+manifest パラメータは **String**（SecureString 不可）にしてください。
+`ssmm exec`/`sync` を実行する全ロールに `<prefix>/ssmm/manifests/*` と
+（旧フォールバック利用中は）`<prefix>/ssmm/manifest` の `ssm:GetParameters`
+が必要です。manifest は運用リポジトリで管理し、普段の IaC/デプロイ手段で
+反映します。
 
 ## 自動検出
 

@@ -313,31 +313,37 @@ ssmm sync --include-tag shared=true
 Precedence when the same key name appears in multiple layers:
 **app > include-tag/manifest > shared**. Conflicts are logged to stderr.
 
-### Manifest overlays (`<prefix>/ssmm/manifest`)
+### Manifest overlays (`<prefix>/ssmm/manifests/<app>`)
 
 For app-specific overlays that should not be visible to every app, store a
-JSON manifest in SSM at `<prefix>/ssmm/manifest`:
+per-app JSON manifest in SSM at `<prefix>/ssmm/manifests/<app>`:
 
 ```json
-{"apps":{"myapp":["/myteam/overlay-a/foo","/myteam/overlay-b/bar"]}}
+["/myteam/overlay-a/foo", "/myteam/overlay-b/bar"]
 ```
 
 `ssmm exec` / `ssmm sync` load the listed parameters automatically for every
 requested `--app` (or the CWD basename), with the same precedence as
-`--include-tag`. Units no longer need `--include-tag` flags. If the manifest
-parameter is missing, ssmm warns on stderr and continues without overlays.
-Pass `--no-manifest` to `exec`/`sync` to skip the manifest entirely (also
-silences the missing warning).
+`--include-tag`. Units no longer need `--include-tag` flags. An empty array
+(`[]`) is a valid manifest meaning "this app has no overlay dependencies".
+Entries may also point to a single `/shared/<key>` parameter (e.g.
+`"/myteam/shared/api-token-1234"`), which is useful with `--no-shared` to opt
+in to only specific shared values. Every entry must be a **fully resolved
+parameter path** (no namespace shorthand).
 
-Manifest entries may also point to a single `/shared/<key>` parameter (e.g. `"myapp": ["/myteam/shared/api-token-1234"]`), which is useful with `--no-shared` to opt in to only specific shared values.
+Apps without a per-app manifest fall back to the legacy aggregated manifest at
+`<prefix>/ssmm/manifest` (`{"apps":{"<app>":[...]}}`). The legacy manifest is
+read only when at least one requested app has no per-app manifest, and only a
+missing per-app parameter (ParameterNotFound) triggers the fallback. Invalid
+JSON, SecureString manifests, and API permission errors always fail. When
+neither manifest exists, `--strict` fails instead of warning. Pass
+`--no-manifest` to `exec`/`sync` to skip manifests and missing warnings.
 
-Manifest entries must be **fully resolved parameter paths** (no namespace shorthand):
-e.g. `"myapp": ["/myteam/myapp/kintone-api-token", "/myteam/shared/slack-webhook-url"]`.
-Keep the manifest in your infrastructure repository and deploy it to
-`<prefix>/ssmm/manifest` with your usual IaC/tooling. The manifest parameter
-must be **String** (not SecureString). Every runtime role that calls
-`ssmm exec`/`sync` needs `ssm:GetParameters` on `<prefix>/ssmm/manifest`.
-If the manifest is missing, `--strict` fails instead of warning.
+Manifest parameters must be **String** (not SecureString). Every runtime role
+that calls `ssmm exec`/`sync` needs `ssm:GetParameters` on
+`<prefix>/ssmm/manifests/*` and, while the legacy fallback is in use,
+`<prefix>/ssmm/manifest`. Keep manifests in your infrastructure repository and
+deploy them with your usual IaC/tooling.
 
 ## Auto-detection
 

@@ -93,7 +93,8 @@ pub enum Command {
     /// Sync SSM -> .env (app + /<prefix>/shared/* + manifest/tagged overlays).
     ///
     /// Overlay parameters listed for each requested app in
-    /// <prefix>/ssmm/manifest (JSON: {"apps":{"<app>":["<full parameter name>",...]}})
+    /// <prefix>/ssmm/manifests/<app> (JSON array of full parameter names) or the
+    /// legacy <prefix>/ssmm/manifest (JSON: {"apps":{"<app>":[...]}}).
     /// are loaded automatically; --include-tag is optional for extra tag matches.
     ///
     /// `--app` is repeatable. Multiple `--app a --app b` merge in the
@@ -110,7 +111,7 @@ pub enum Command {
         /// Skip /<prefix>/shared/* overlay (default: included)
         #[arg(long)]
         no_shared: bool,
-        /// Skip <prefix>/ssmm/manifest overlay and its missing warning
+        /// Skip the manifest overlay (<prefix>/ssmm/manifests/<app> and legacy manifest) and its missing warning
         #[arg(long)]
         no_manifest: bool,
         /// Also include parameters matching tag (repeatable; manifest overlays load automatically)
@@ -142,7 +143,8 @@ pub enum Command {
     /// Resolves parameters the same way as `sync` (app + shared overlay +
     /// manifest/include-tag overlay), then replaces the current process with the
     /// given command (execvp). Overlay parameters listed in
-    /// <prefix>/ssmm/manifest are loaded automatically for the requested apps.
+    /// <prefix>/ssmm/manifests/<app> (legacy <prefix>/ssmm/manifest fallback)
+    /// are loaded automatically for the requested apps.
     /// Values never touch the filesystem. Parent environment variables are
     /// inherited; SSM values overlay them.
     ///
@@ -155,7 +157,7 @@ pub enum Command {
         /// Skip /<prefix>/shared/* overlay (default: included)
         #[arg(long)]
         no_shared: bool,
-        /// Skip <prefix>/ssmm/manifest overlay and its missing warning
+        /// Skip the manifest overlay (<prefix>/ssmm/manifests/<app> and legacy manifest) and its missing warning
         #[arg(long)]
         no_manifest: bool,
         /// Also include parameters matching tag (repeatable; manifest overlays load automatically)

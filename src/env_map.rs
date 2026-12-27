@@ -12,10 +12,119 @@ use crate::ssm::{
     names_filtered_by_tags, ssm_name_to_env_key, ssm_name_to_env_key_from_root,
 };
 
-/// マニフェストの SSM パラメータ名（<root>/ssmm/manifest）。値は JSON:
+/// 旧（集約）マニフェストの SSM パラメータ名（<root>/ssmm/manifest）。値は JSON:
 /// {"apps": {"<app>": ["<full parameter name>", ...]}}
+///
+/// 新形式のアプリ別マニフェストが無いアプリのフォールバックとしてのみ読む。
 pub fn manifest_param_name() -> String {
     format!("{}/ssmm/manifest", crate::config::prefix_root())
+}
+
+/// アプリ別マニフェストの SSM パラメータ名（<root>/ssmm/manifests/<app>）。値は JSON 配列:
+/// ["<full parameter name>", ...]
+pub fn app_manifest_param_name(app: &str) -> String {
+    format!("{}/ssmm/manifests/{}", crate::config::prefix_root(), app)
+}
+
+/// アプリ別マニフェスト（JSON 配列）を検証して返す。
+pub fn manifest_paths_from_app_manifest(
+    content: &str,
+    param_name: &str,
+    prefix: &str,
+) -> Result<Vec<String>> {
+    let paths: Vec<String> = serde_json::from_str(content)
+        .with_context(|| format!("parse ssmm app manifest JSON ({})", param_name))?;
+    let mut out: Vec<String> = Vec::with_capacity(paths.len());
+    for path in paths {
+        validate_manifest_path(&path, prefix)?;
+        out.push(path);
+    }
+    out.sort();
+    out.dedup();
+    Ok(out)
+}
+
+fn manifest_string_value(
+    param: &aws_sdk_ssm::types::Parameter,
+    param_name: &str,
+) -> Result<String> {
+    if matches!(param.r#type(), Some(&ParameterType::SecureString)) {
+        bail!(
+            "manifest parameter {} must be String (not SecureString)",
+            param_name
+        );
+    }
+    Ok(param.value().unwrap_or_default().to_string())
+}
+
+/// アプリ別マニフェストを読み、無いアプリだけ旧集約マニフェストへフォールバックする。
+/// ParameterNotFound（GetParameters で未返却）のときだけフォールバックし、
+/// JSON 不正・SecureString・権限エラー等は fail させる。
+async fn resolve_manifest_overlay(
+    client: &Client,
+    apps: &[String],
+    strict: bool,
+) -> Result<Vec<String>> {
+    let app_results = futures::future::try_join_all(apps.iter().map(|app| {
+        let name = app_manifest_param_name(app);
+        async move {
+            let param = get_parameter_optional(client, &name).await?;
+            Ok::<_, anyhow::Error>((app.clone(), name, param))
+        }
+    }))
+    .await?;
+
+    let mut out: Vec<String> = Vec::new();
+    let mut missing_apps: Vec<String> = Vec::new();
+    for (app, name, param) in app_results {
+        match param {
+            Some(p) => {
+                let content = manifest_string_value(&p, &name)?;
+                out.extend(manifest_paths_from_app_manifest(
+                    &content,
+                    &name,
+                    prefix_root(),
+                )?);
+            }
+            None => missing_apps.push(app),
+        }
+    }
+
+    if !missing_apps.is_empty() {
+        let legacy_name = manifest_param_name();
+        match get_parameter_optional(client, &legacy_name).await? {
+            Some(param) => {
+                let content = manifest_string_value(&param, &legacy_name)?;
+                out.extend(manifest_paths_for_apps(
+                    &content,
+                    &missing_apps,
+                    prefix_root(),
+                )?);
+            }
+            None => {
+                let missing_names: Vec<String> = missing_apps
+                    .iter()
+                    .map(|a| app_manifest_param_name(a))
+                    .collect();
+                if strict {
+                    bail!(
+                        "no manifest found for app(s) {} (checked {} and legacy {}; run manifest deployment or pass --no-manifest)",
+                        missing_apps.join(", "),
+                        missing_names.join(", "),
+                        legacy_name
+                    );
+                }
+                eprintln!(
+                    "{} no manifest found for app(s) {} (checked {} and legacy {}; overlay manifest not applied; use --no-manifest to silence)",
+                    "warning:".yellow().bold(),
+                    missing_apps.join(", "),
+                    missing_names.join(", "),
+                    legacy_name
+                );
+            }
+        }
+    }
+    Ok(out)
 }
 
 const FORBIDDEN_ENV_KEYS: &[&str] = &[
@@ -200,8 +309,7 @@ pub async fn build_env_map(
             .iter()
             .map(|p| get_parameters_by_path(client, p)),
     );
-    let manifest_name = manifest_param_name();
-    let (apps_params, shared_params, tag_names, manifest_content) = tokio::try_join!(
+    let (apps_params, shared_params, tag_names, manifest_overlay) = tokio::try_join!(
         app_fetches,
         async {
             if want_shared {
@@ -219,41 +327,16 @@ pub async fn build_env_map(
         },
         async {
             if no_manifest {
-                Ok(None)
+                Ok(Vec::new())
             } else {
-                get_parameter_optional(client, &manifest_name).await
+                resolve_manifest_overlay(client, apps, strict).await
             }
         }
     )?;
 
     // tag 由来とマニフェスト由来のオーバーレイパラメータをまとめる
     let mut overlay_names: Vec<String> = tag_names;
-    match manifest_content {
-        Some(param) => {
-            if matches!(param.r#type(), Some(&ParameterType::SecureString)) {
-                bail!(
-                    "manifest parameter {} must be String (not SecureString)",
-                    manifest_name
-                );
-            }
-            let content = param.value().unwrap_or_default();
-            overlay_names.extend(manifest_paths_for_apps(content, apps, prefix_root())?);
-        }
-        None if !no_manifest => {
-            if strict {
-                bail!(
-                    "manifest {} not found (run manifest deployment or pass --no-manifest)",
-                    manifest_name
-                );
-            }
-            eprintln!(
-                "{} manifest {} not found (overlay manifest not applied; use --no-manifest to silence)",
-                "warning:".yellow().bold(),
-                manifest_name
-            );
-        }
-        None => {}
-    }
+    overlay_names.extend(manifest_overlay);
     overlay_names.sort();
     overlay_names.dedup();
 
@@ -506,6 +589,50 @@ mod tests {
             r#"{"apps":{"a":["/myteam/x/ld-preload"]}}"#,
         ] {
             let err = manifest_paths_for_apps(content, &["a".to_string()], "/myteam").unwrap_err();
+            assert!(!err.to_string().is_empty());
+        }
+    }
+
+    #[test]
+    fn app_manifest_paths_parses_and_dedups() {
+        let content = r#"["/myteam/x/k2","/myteam/x/k1","/myteam/x/k2"]"#;
+        let paths =
+            manifest_paths_from_app_manifest(content, "/myteam/ssmm/manifests/a", "/myteam")
+                .unwrap();
+        assert_eq!(
+            paths,
+            vec!["/myteam/x/k1".to_string(), "/myteam/x/k2".to_string()]
+        );
+    }
+
+    #[test]
+    fn app_manifest_paths_allows_shared_namespace_entry() {
+        let content = r#"["/myteam/shared/k1"]"#;
+        let paths =
+            manifest_paths_from_app_manifest(content, "/myteam/ssmm/manifests/a", "/myteam")
+                .unwrap();
+        assert_eq!(paths, vec!["/myteam/shared/k1".to_string()]);
+    }
+
+    #[test]
+    fn app_manifest_paths_accepts_empty_array() {
+        let paths =
+            manifest_paths_from_app_manifest("[]", "/myteam/ssmm/manifests/a", "/myteam").unwrap();
+        assert!(paths.is_empty());
+    }
+
+    #[test]
+    fn app_manifest_paths_rejects_invalid_json_and_entries() {
+        for content in [
+            "not json",
+            r#"{"apps":{}}"#,
+            r#"["/other/x/k1"]"#,
+            r#"["/myteam/onlykey"]"#,
+            r#"["/myteam/x/ld-preload"]"#,
+        ] {
+            let err =
+                manifest_paths_from_app_manifest(content, "/myteam/ssmm/manifests/a", "/myteam")
+                    .unwrap_err();
             assert!(!err.to_string().is_empty());
         }
     }

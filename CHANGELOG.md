@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.11.0
+
+- Add per-app manifests at `<prefix>/ssmm/manifests/<app>` (JSON array of fully resolved paths).
+- Keep the legacy `<prefix>/ssmm/manifest` as a fallback only for apps without a per-app manifest; fallback happens only on ParameterNotFound, never on invalid JSON or permission errors.
+- Add per-app manifest parser tests and documentation for the new layout.
+
 ## v0.10.6
 
 - Fail under `--strict` when the overlay manifest is missing.
