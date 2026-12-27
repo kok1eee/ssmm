@@ -4,8 +4,9 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 
 use crate::app::resolve_apps;
-use crate::env_map::{build_env_map, parse_tags};
+use crate::env_map::{build_env_map, parse_allow_overrides, parse_tags};
 
+#[allow(clippy::too_many_arguments)]
 pub async fn cmd_sync(
     client: &Client,
     apps: Vec<String>,
@@ -14,11 +15,21 @@ pub async fn cmd_sync(
     no_manifest: bool,
     raw_include_tags: Vec<String>,
     strict: bool,
+    allow_overrides: &[String],
 ) -> Result<()> {
     let apps = resolve_apps(apps)?;
     let include_tags = parse_tags(&raw_include_tags)?;
-    let merged =
-        build_env_map(client, &apps, no_shared, no_manifest, &include_tags, strict).await?;
+    let allow_overrides = parse_allow_overrides(allow_overrides);
+    let merged = build_env_map(
+        client,
+        &apps,
+        no_shared,
+        no_manifest,
+        &include_tags,
+        strict,
+        &allow_overrides,
+    )
+    .await?;
 
     let body: String = merged
         .map

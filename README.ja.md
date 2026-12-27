@@ -296,6 +296,10 @@ SecureString・API 権限エラーではフォールバックせず失敗しま�
 マニフェストも無い場合、`--strict` ではエラーになります。`--no-manifest` を
 `exec`/`sync` に渡すとマニフェストを読み込まず、警告も出しません。
 
+意図したアプリ間・レイヤー間のキー上書きがある場合は、`--strict` と一緒に
+`--allow-override KEY`（複数指定またはカンマ区切り）を渡すと、そのキーだけ
+衝突を許可できます。
+
 manifest パラメータは **String**（SecureString 不可）にしてください。
 `ssmm exec`/`sync` を実行する全ロールに `<prefix>/ssmm/manifests/*` と
 （旧フォールバック利用中は）`<prefix>/ssmm/manifest` の `ssm:GetParameters`

@@ -339,6 +339,10 @@ JSON, SecureString manifests, and API permission errors always fail. When
 neither manifest exists, `--strict` fails instead of warning. Pass
 `--no-manifest` to `exec`/`sync` to skip manifests and missing warnings.
 
+When a deliberate cross-app or layer override of a key is expected, pass
+`--allow-override KEY` (repeatable or comma-separated) together with
+`--strict` to allow only those keys to collide.
+
 Manifest parameters must be **String** (not SecureString). Every runtime role
 that calls `ssmm exec`/`sync` needs `ssm:GetParameters` on
 `<prefix>/ssmm/manifests/*` and, while the legacy fallback is in use,

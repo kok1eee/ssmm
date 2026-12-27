@@ -74,6 +74,7 @@ async fn main() -> Result<()> {
             no_manifest,
             include_tags,
             strict,
+            allow_overrides,
         } => {
             commands::sync::cmd_sync(
                 &client,
@@ -83,6 +84,7 @@ async fn main() -> Result<()> {
                 no_manifest,
                 include_tags,
                 strict,
+                &allow_overrides,
             )
             .await
         }
@@ -92,6 +94,7 @@ async fn main() -> Result<()> {
             no_manifest,
             include_tags,
             strict,
+            allow_overrides,
             cmd,
         } => {
             commands::exec::cmd_exec(
@@ -101,6 +104,7 @@ async fn main() -> Result<()> {
                 no_manifest,
                 include_tags,
                 strict,
+                &allow_overrides,
                 cmd,
             )
             .await

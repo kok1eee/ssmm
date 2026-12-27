@@ -214,6 +214,19 @@ fn overlay_conflicts(
     (shared_overridden, overlay_overridden)
 }
 
+/// Normalize `--allow-override` values (repeatable or comma-separated, case-insensitive).
+pub fn parse_allow_overrides(raw: &[String]) -> HashSet<String> {
+    raw.iter()
+        .flat_map(|s| s.split(','))
+        .map(|s| s.trim().to_ascii_uppercase())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+fn conflict_key(entry: &str) -> &str {
+    entry.split([' ', '(']).next().unwrap_or(entry)
+}
+
 pub fn read_env_file(path: &Path) -> Result<Vec<(String, String)>> {
     let content =
         std::fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
@@ -293,6 +306,7 @@ pub async fn build_env_map(
     no_manifest: bool,
     include_tags: &[(String, String)],
     strict: bool,
+    allow_overrides: &HashSet<String>,
 ) -> Result<MergedEnv> {
     if apps.is_empty() {
         bail!("build_env_map called with empty apps (internal error)");
@@ -409,7 +423,8 @@ pub async fn build_env_map(
             (name, key)
         })
         .collect();
-    let (shared_by_overlay, overlay_overridden) = overlay_conflicts(&shared_keys, &overlay_pairs);
+    let (mut shared_by_overlay, mut overlay_overridden) =
+        overlay_conflicts(&shared_keys, &overlay_pairs);
     for p in &tag_params {
         let key = ssm_name_to_env_key_from_root(p.name().unwrap_or_default(), prefix_root());
         let value = p.value().unwrap_or_default().to_string();
@@ -432,12 +447,12 @@ pub async fn build_env_map(
     let union_app_keys: HashSet<&String> =
         per_app_keys.iter().flat_map(|(_, s)| s.iter()).collect();
 
-    let shared_by_app: Vec<&String> = union_app_keys
+    let mut shared_by_app: Vec<&String> = union_app_keys
         .iter()
         .filter(|k| shared_keys.contains(k.as_str()))
         .copied()
         .collect();
-    let tag_by_app: Vec<&String> = union_app_keys
+    let mut tag_by_app: Vec<&String> = union_app_keys
         .iter()
         .filter(|k| tag_keys.contains(k.as_str()) && !shared_keys.contains(k.as_str()))
         .copied()
@@ -456,6 +471,15 @@ pub async fn build_env_map(
                 inter_app_conflicts.push(format!("{} ({} <- {})", k, ni, nj));
             }
         }
+    }
+
+    if !allow_overrides.is_empty() {
+        let allowed = |key: &str| allow_overrides.contains(key);
+        shared_by_overlay.retain(|k| !allowed(k));
+        overlay_overridden.retain(|e| !allowed(conflict_key(e)));
+        shared_by_app.retain(|k| !allowed(k.as_str()));
+        tag_by_app.retain(|k| !allowed(k.as_str()));
+        inter_app_conflicts.retain(|e| !allowed(conflict_key(e)));
     }
 
     if !shared_by_overlay.is_empty() {
@@ -591,6 +615,28 @@ mod tests {
             let err = manifest_paths_for_apps(content, &["a".to_string()], "/myteam").unwrap_err();
             assert!(!err.to_string().is_empty());
         }
+    }
+
+    #[test]
+    fn parse_allow_overrides_uppercases_and_splits() {
+        let parsed = parse_allow_overrides(&[
+            "slack_bot_token, hub_db_url".to_string(),
+            "MASTER_DB_API_KEY_SHOPS".to_string(),
+            " ".to_string(),
+        ]);
+        assert_eq!(
+            parsed,
+            ["HUB_DB_URL", "MASTER_DB_API_KEY_SHOPS", "SLACK_BOT_TOKEN"]
+                .into_iter()
+                .map(String::from)
+                .collect()
+        );
+    }
+
+    #[test]
+    fn conflict_key_extracts_key_before_detail() {
+        assert_eq!(conflict_key("HUB_DB_URL (a <- b)"), "HUB_DB_URL");
+        assert_eq!(conflict_key("SLACK_BOT_TOKEN"), "SLACK_BOT_TOKEN");
     }
 
     #[test]

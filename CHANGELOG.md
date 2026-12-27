@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.12.0
+
+- Add `--allow-override KEY` (repeatable/comma-separated) for `exec`/`sync`: with `--strict`, allow intentional cross-app or overlay key overrides for the listed keys.
+
 ## v0.11.0
 
 - Add per-app manifests at `<prefix>/ssmm/manifests/<app>` (JSON array of fully resolved paths).

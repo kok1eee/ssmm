@@ -122,6 +122,9 @@ pub enum Command {
         /// later app). Without this flag collisions warn to stderr.
         #[arg(long)]
         strict: bool,
+        /// With --strict, allow intentional overrides of KEY (repeatable or comma-separated)
+        #[arg(long = "allow-override", action = ArgAction::Append, value_name = "KEY")]
+        allow_overrides: Vec<String>,
     },
     /// Generate a systemd drop-in that switches a unit from sync-mode
     /// (EnvironmentFile= .env) to exec-mode (`ssmm exec` direct injection).
@@ -168,6 +171,9 @@ pub enum Command {
         /// later app). Without this flag collisions warn to stderr.
         #[arg(long)]
         strict: bool,
+        /// With --strict, allow intentional overrides of KEY (repeatable or comma-separated)
+        #[arg(long = "allow-override", action = ArgAction::Append, value_name = "KEY")]
+        allow_overrides: Vec<String>,
         /// Command and arguments to exec (use `--` before the command so
         /// flags destined for the child are not consumed by ssmm)
         #[arg(
