@@ -49,7 +49,7 @@ async fn main() -> Result<()> {
         .await;
     let client = Client::new(&config);
 
-    match cli.command {
+    let result: Result<()> = match cli.command {
         Command::List {
             apps,
             all,
@@ -126,5 +126,94 @@ async fn main() -> Result<()> {
         } => commands::check::cmd_check(&client, duplicates, values, show_values).await,
         Command::Tag { action } => commands::tag::cmd_tag(&client, action).await,
         Command::Onboard(args) => commands::onboard::cmd_onboard(&client, args).await,
+    };
+
+    result.map_err(add_aws_auth_hint)
+}
+
+const AWS_AUTH_HINT: &str = "AWS の認証が切れている可能性があります。`aws sso login` などで再ログインしてから再実行してください";
+
+const AWS_AUTH_ERROR_PATTERNS: &[&str] = &[
+    "session token not found or invalid",
+    "unauthorizedexception",
+    "expiredtoken",
+    "the security token included in the request is expired",
+    "invalidclienttokenid",
+    "unrecognizedclientexception",
+    "an error occurred while loading credentials",
+    "failed to load credentials",
+    "could not find credentials",
+    "no credentials",
+    "credentialserror",
+    "sso session",
+    "invalid_grant",
+    "invalid grant",
+];
+
+fn is_aws_auth_error(err: &anyhow::Error) -> bool {
+    err.chain().any(|cause| {
+        let msg = cause.to_string().to_lowercase();
+        AWS_AUTH_ERROR_PATTERNS
+            .iter()
+            .any(|pattern| msg.contains(pattern))
+    })
+}
+
+fn add_aws_auth_hint(err: anyhow::Error) -> anyhow::Error {
+    if is_aws_auth_error(&err) {
+        err.context(AWS_AUTH_HINT)
+    } else {
+        err
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_unauthorized_session_token() {
+        let err = anyhow!("Session token not found or invalid").context("UnauthorizedException");
+        assert!(is_aws_auth_error(&err));
+    }
+
+    #[test]
+    fn detects_credential_loading_failure() {
+        let err =
+            anyhow!("dispatch failure").context("an error occurred while loading credentials");
+        assert!(is_aws_auth_error(&err));
+    }
+
+    #[test]
+    fn detects_expired_and_sso_errors() {
+        assert!(is_aws_auth_error(&anyhow!(
+            "The security token included in the request is expired"
+        )));
+        assert!(is_aws_auth_error(&anyhow!("ExpiredTokenException")));
+        assert!(is_aws_auth_error(&anyhow!("InvalidClientTokenId")));
+        assert!(is_aws_auth_error(&anyhow!("UnrecognizedClientException")));
+        assert!(is_aws_auth_error(&anyhow!("failed to load credentials")));
+        assert!(is_aws_auth_error(&anyhow!("could not find credentials")));
+        assert!(is_aws_auth_error(&anyhow!("no credentials")));
+        assert!(is_aws_auth_error(&anyhow!("CredentialsError")));
+        assert!(is_aws_auth_error(&anyhow!("SSO session expired")));
+        assert!(is_aws_auth_error(&anyhow!("invalid_grant")));
+    }
+
+    #[test]
+    fn non_auth_error_is_unchanged_and_has_no_hint() {
+        let err = anyhow!("put-parameter /foo").context("connection refused");
+        assert!(!is_aws_auth_error(&err));
+        let rendered = format!("{:#}", add_aws_auth_hint(err));
+        assert!(!rendered.contains("aws sso login"));
+    }
+
+    #[test]
+    fn auth_error_hint_keeps_original_chain() {
+        let err = anyhow!("Session token not found or invalid").context("UnauthorizedException");
+        let rendered = format!("{:#}", add_aws_auth_hint(err));
+        assert!(rendered.contains("aws sso login"));
+        assert!(rendered.contains("UnauthorizedException"));
+        assert!(rendered.contains("Session token not found or invalid"));
     }
 }
