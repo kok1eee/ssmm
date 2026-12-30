@@ -2,20 +2,21 @@ use anyhow::{Result, bail};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
+#[derive(Clone, Copy)]
 pub enum SystemdScope {
     User,
     System,
 }
 
 impl SystemdScope {
-    pub fn as_cli_flag(&self) -> &'static str {
+    pub fn as_cli_flag(self) -> &'static str {
         match self {
             Self::User => "--user",
             Self::System => "--system",
         }
     }
 
-    pub fn drop_in_dir(&self, unit: &str) -> Result<PathBuf> {
+    pub fn drop_in_dir(self, unit: &str) -> Result<PathBuf> {
         if !unit.ends_with(".service") {
             bail!("unit must end with .service: got {:?}", unit);
         }
@@ -32,6 +33,87 @@ impl SystemdScope {
     }
 }
 
+/// Quote a value so it is a single literal systemd word (`ExecStart=` /
+/// `Environment=` syntax): wraps in `"` when needed and escapes `\`, `"`,
+/// control characters, and `%` (systemd specifiers).
+fn escape_systemd_fragment(s: &str) -> String {
+    let needs_quotes = s.chars().any(|c| {
+        c.is_whitespace() || matches!(c, '"' | '\'' | '\\' | '%' | '\0') || c.is_control()
+    });
+    let mut out = String::with_capacity(s.len() + 2);
+    if needs_quotes {
+        out.push('"');
+    }
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '%' => out.push_str("%%"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\0' => out.push_str("\\x00"),
+            _ => out.push(c),
+        }
+    }
+    if needs_quotes {
+        out.push('"');
+    }
+    out
+}
+
+/// Escape a raw path for `WorkingDirectory=` / `EnvironmentFile=` /
+/// `EnvironmentFile=-`: these settings do NOT strip quotes or backslash
+/// escapes (a quoted path is a fatal error for WorkingDirectory= and is
+/// treated as a literal, non-existent path for EnvironmentFile=), but they do
+/// expand `%` specifiers. Control characters become spaces so the directive
+/// stays on one line.
+fn escape_systemd_path(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '%' => out.push_str("%%"),
+            c if c.is_control() => out.push(' '),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Normalize a pasted command line: join systemd `\` + newline continuations
+/// into a space, replace remaining newlines/NUL/CR with spaces (so a value
+/// cannot inject another directive), and reject a dangling trailing
+/// backslash (it would swallow the next line of the unit file).
+fn sanitize_command_line(s: &str) -> Result<String> {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => match chars.peek().copied() {
+                Some('\n') => {
+                    chars.next();
+                    out.push(' ');
+                }
+                Some('\r') => {
+                    chars.next();
+                    if chars.peek() == Some(&'\n') {
+                        chars.next();
+                    }
+                    out.push(' ');
+                }
+                Some(_) => out.push('\\'),
+                None => bail!("command line must not end with a backslash: {:?}", s),
+            },
+            '\n' | '\r' | '\0' => out.push(' '),
+            _ => out.push(c),
+        }
+    }
+    if out.trim_end().ends_with('\\') {
+        bail!("command line must not end with a backslash: {:?}", s);
+    }
+    Ok(out)
+}
+
 /// systemd drop-in として投入可能な `[Service]` セクションを組み立てる。
 /// - `EnvironmentFile=` と `ExecStartPre=` は空行で一度 reset してから再指定する
 ///   (drop-in の list-accumulate を避けるため)。
@@ -46,7 +128,7 @@ pub fn build_drop_in(
     ssmm_bin: &Path,
     prefix_root: &str,
     working_dir: Option<&Path>,
-) -> String {
+) -> Result<String> {
     let mut out = String::new();
     let _ = writeln!(
         out,
@@ -61,41 +143,56 @@ pub fn build_drop_in(
     let _ = writeln!(out, "[Service]");
     // working_dir が指定されれば WorkingDirectory= を書き、ExecStart は --app 省略形。
     if let Some(wd) = working_dir {
-        let _ = writeln!(out, "WorkingDirectory={}", wd.display());
+        let _ = writeln!(
+            out,
+            "WorkingDirectory={}",
+            escape_systemd_path(&wd.display().to_string())
+        );
     }
-    // SSM 由来の .env を読ませないため EnvironmentFile= を reset。
+    // 既存 unit の EnvironmentFile= (.env) を読ませないため reset。
     // keep 指定があれば再追加 (`-` prefix でファイル欠如を許容)。
     let _ = writeln!(out, "EnvironmentFile=");
     for p in keep_env_files {
-        let _ = writeln!(out, "EnvironmentFile=-{}", p.display());
+        let _ = writeln!(
+            out,
+            "EnvironmentFile=-{}",
+            escape_systemd_path(&p.display().to_string())
+        );
     }
     // ExecStartPre= を reset してから指定分を再追加。
+    // Commands are raw command lines (arguments split by systemd); join
+    // continuations and strip newlines so a value cannot inject another directive.
     let _ = writeln!(out, "ExecStartPre=");
     for cmd in pre_execs {
-        let _ = writeln!(out, "ExecStartPre={}", cmd);
+        let _ = writeln!(out, "ExecStartPre={}", sanitize_command_line(cmd)?);
     }
     // ExecStart= を ssmm exec 経由に差し替え。
     // working_dir が指定されていれば --app を省略し、ssmm 側が CWD basename から解決する。
+    let exe = escape_systemd_fragment(&ssmm_bin.display().to_string());
+    let app_word = escape_systemd_fragment(app);
+    let exec_cmd = sanitize_command_line(exec_cmd)?;
     let _ = writeln!(out, "ExecStart=");
     if working_dir.is_some() {
-        let _ = writeln!(out, "ExecStart={} exec -- {}", ssmm_bin.display(), exec_cmd);
+        let _ = writeln!(out, "ExecStart={exe} exec -- {exec_cmd}");
+        let app_comment: String = app
+            .chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .collect();
         let _ = writeln!(
             out,
             "# app={} (omitted from ExecStart; resolved from WorkingDirectory basename)",
-            app
+            app_comment
         );
     } else {
-        let _ = writeln!(
-            out,
-            "ExecStart={} exec --app {} -- {}",
-            ssmm_bin.display(),
-            app,
-            exec_cmd
-        );
+        let _ = writeln!(out, "ExecStart={exe} exec --app {app_word} -- {exec_cmd}");
     }
     // ssmm が prefix を解決できるように環境変数を注入。
-    let _ = writeln!(out, "Environment=SSMM_PREFIX_ROOT={}", prefix_root);
-    out
+    let _ = writeln!(
+        out,
+        "Environment=SSMM_PREFIX_ROOT={}",
+        escape_systemd_fragment(prefix_root)
+    );
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -112,7 +209,8 @@ mod tests {
             Path::new("/home/me/.cargo/bin/ssmm"),
             "/myteam",
             None,
-        );
+        )
+        .unwrap();
         // reset 行が単独で存在し、再指定なしで下に進む
         assert!(
             out.contains("\nEnvironmentFile=\nExecStartPre="),
@@ -146,7 +244,8 @@ mod tests {
             Path::new("/usr/local/bin/ssmm"),
             "/myteam",
             None,
-        );
+        )
+        .unwrap();
         assert!(out.contains("EnvironmentFile=-/home/you/.config/sdtab/env\n"));
         assert!(out.contains("EnvironmentFile=-/etc/defaults/billing\n"));
         assert!(out.contains("ExecStartPre=/usr/bin/playwright install chromium\n"));
@@ -169,7 +268,8 @@ mod tests {
             Path::new("/ssmm"),
             "/root",
             None,
-        );
+        )
+        .unwrap();
         let reset_env = out.find("\nEnvironmentFile=\n").expect("has env reset");
         let keep_env = out
             .find("EnvironmentFile=-/tmp/keep\n")
@@ -187,6 +287,97 @@ mod tests {
     }
 
     #[test]
+    fn build_drop_in_escapes_paths_and_blocks_newline_injection() {
+        let out = build_drop_in(
+            "myapp",
+            "/bin/echo hi\nExecStartPre=/bin/evil",
+            &[PathBuf::from("/tmp/keep me")],
+            &["/bin/pre\nExecStartPre=/bin/evil".to_string()],
+            Path::new("/opt/ssmm bin/ssmm"),
+            "/myteam",
+            Some(Path::new("/tmp/work dir")),
+        )
+        .unwrap();
+        assert!(!out.contains("\nExecStartPre=/bin/evil"));
+        // WorkingDirectory=/EnvironmentFile= do not strip quotes: keep them raw.
+        assert!(out.contains("WorkingDirectory=/tmp/work dir\n"));
+        assert!(out.contains("EnvironmentFile=-/tmp/keep me\n"));
+        assert!(out.contains(
+            "ExecStart=\"/opt/ssmm bin/ssmm\" exec -- /bin/echo hi ExecStartPre=/bin/evil\n"
+        ));
+    }
+
+    #[test]
+    fn build_drop_in_joins_continuations_and_escapes_percent_in_paths() {
+        let out = build_drop_in(
+            "myapp",
+            "/usr/bin/uv run \\\n  python app.py \\\r\n  --mode prod",
+            &[PathBuf::from("/tmp/100% done")],
+            &["/bin/pre \\\n  --flag".to_string()],
+            Path::new("/opt/ssmm"),
+            "/myteam",
+            Some(Path::new("/tmp/100% dir")),
+        )
+        .unwrap();
+        assert!(out.contains("WorkingDirectory=/tmp/100%% dir\n"));
+        assert!(out.contains("EnvironmentFile=-/tmp/100%% done\n"));
+        assert!(out.contains("ExecStartPre=/bin/pre    --flag\n"));
+        assert!(out.contains(
+            "ExecStart=/opt/ssmm exec -- /usr/bin/uv run    python app.py    --mode prod\n"
+        ));
+        assert!(!out.contains("\\\n"));
+    }
+
+    #[test]
+    fn build_drop_in_rejects_trailing_backslash() {
+        let err = build_drop_in(
+            "myapp",
+            "/bin/echo hi \\",
+            &[],
+            &[],
+            Path::new("/opt/ssmm"),
+            "/myteam",
+            None,
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("backslash"), "{err}");
+        assert!(
+            build_drop_in(
+                "myapp",
+                "/bin/true",
+                &[],
+                &["/bin/pre \\".to_string()],
+                Path::new("/opt/ssmm"),
+                "/myteam",
+                None,
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn build_drop_in_sanitizes_app_comment() {
+        let out = build_drop_in(
+            "myapp\nExecStartPre=/bin/evil",
+            "/bin/true",
+            &[],
+            &[],
+            Path::new("/opt/ssmm"),
+            "/myteam",
+            Some(Path::new("/tmp/work")),
+        )
+        .unwrap();
+        assert!(!out.contains("\nExecStartPre=/bin/evil"));
+        assert!(out.contains("# app=myapp ExecStartPre=/bin/evil"));
+    }
+
+    #[test]
+    fn build_drop_in_rejects_bad_unit_suffix() {
+        assert!(SystemdScope::User.drop_in_dir("not-a-service").is_err());
+        assert!(SystemdScope::System.drop_in_dir("not-a-service").is_err());
+    }
+
+    #[test]
     fn build_drop_in_with_cwd_app_omits_app_flag_and_adds_working_dir() {
         // --cwd-app 指定時の挙動: WorkingDirectory= が入り、ExecStart から --app が消える
         let out = build_drop_in(
@@ -197,7 +388,8 @@ mod tests {
             Path::new("/home/ec2-user/.cargo/bin/ssmm"),
             "/myteam",
             Some(Path::new("/home/ec2-user/scripts/myapp")),
-        );
+        )
+        .unwrap();
         assert!(
             out.contains("WorkingDirectory=/home/ec2-user/scripts/myapp\n"),
             "expected WorkingDirectory= line, got:\n{out}"

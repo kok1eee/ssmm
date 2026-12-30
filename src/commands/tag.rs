@@ -3,7 +3,7 @@ use aws_sdk_ssm::Client;
 use aws_sdk_ssm::types::ResourceTypeForTagging;
 use colored::Colorize;
 
-use crate::app::resolve_param_name;
+use crate::app::{ensure_mutable, resolve_param_name};
 use crate::cli::TagAction;
 use crate::env_map::parse_tags;
 use crate::ssm::build_tags;
@@ -12,6 +12,7 @@ pub async fn cmd_tag(client: &Client, action: TagAction) -> Result<()> {
     match action {
         TagAction::Add { key, tags, app } => {
             let name = resolve_param_name(&key, app)?;
+            ensure_mutable(&name)?;
             let tag_pairs = parse_tags(&tags)?;
             if tag_pairs.iter().any(|(k, _)| k == "app") {
                 bail!("`app` tag is reserved; cannot add via `ssmm tag add`");
@@ -36,6 +37,15 @@ pub async fn cmd_tag(client: &Client, action: TagAction) -> Result<()> {
         }
         TagAction::Remove { key, tag_keys, app } => {
             let name = resolve_param_name(&key, app)?;
+            ensure_mutable(&name)?;
+            let tag_keys: Vec<String> = tag_keys
+                .into_iter()
+                .map(|k| k.trim().to_string())
+                .filter(|k| !k.is_empty())
+                .collect();
+            if tag_keys.is_empty() {
+                bail!("no tag keys given");
+            }
             if tag_keys.iter().any(|k| k == "app") {
                 bail!("`app` tag is reserved; cannot remove");
             }

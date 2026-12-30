@@ -2,22 +2,25 @@ use anyhow::{Result, anyhow};
 use aws_sdk_ssm::Client;
 
 use crate::app::resolve_apps;
+use crate::cli::OverlayOptions;
 use crate::env_map::{build_env_map, parse_allow_overrides, parse_tags};
 
-#[allow(clippy::too_many_arguments)]
 pub async fn cmd_exec(
     client: &Client,
-    apps: Vec<String>,
-    no_shared: bool,
-    no_manifest: bool,
-    raw_include_tags: Vec<String>,
-    strict: bool,
-    allow_overrides: &[String],
+    overlay: OverlayOptions,
     cmd_and_args: Vec<String>,
 ) -> Result<()> {
+    let OverlayOptions {
+        apps,
+        no_shared,
+        no_manifest,
+        include_tags: raw_include_tags,
+        strict,
+        allow_overrides,
+    } = overlay;
     let apps = resolve_apps(apps)?;
     let include_tags = parse_tags(&raw_include_tags)?;
-    let allow_overrides = parse_allow_overrides(allow_overrides);
+    let allow_overrides = parse_allow_overrides(&allow_overrides);
     let merged = build_env_map(
         client,
         &apps,

@@ -211,10 +211,6 @@ pub fn format_entry(
     }
 }
 
-pub fn print_entry(key: &str, value: Option<&str>, secure: bool, mode: DisplayMode, indent: &str) {
-    println!("{}", format_entry(key, value, secure, mode, indent));
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

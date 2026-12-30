@@ -1,11 +1,10 @@
 [package]
 name = "ssmm"
-version = "0.12.0"
+version = "1.0.0"
 edition = "2024"
-description = "AWS SSM Parameter Store helper for team-scoped .env sync (systemd friendly)"
+description = "AWS SSM Parameter Store helper for team-scoped secret injection (systemd friendly)"
 license = "MIT"
 repository = "https://github.com/kok1eee/ssmm"
-homepage = "https://github.com/kok1eee/ssmm"
 readme = "README.md"
 keywords = ["aws", "ssm", "parameter-store", "dotenv", "systemd"]
 categories = ["command-line-utilities", "config"]

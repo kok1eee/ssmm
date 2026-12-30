@@ -1,29 +1,26 @@
-# ssmm — チームスコープの `.env` 同期のための AWS SSM Parameter Store ヘルパー
+# ssmm — チームスコープの secret 注入のための AWS SSM Parameter Store ヘルパー
 
 [![build](https://img.shields.io/badge/build-cargo-orange)]() [![license](https://img.shields.io/badge/license-MIT-blue)]()
 
 📖 [English](README.md) · **日本語**
 
-AWS SSM Parameter Store をチームの `.env` ファイルの source of truth として
+AWS SSM Parameter Store をチームの secret の source of truth として
 扱う小さな Rust 製 CLI。フラットなキー命名規則とタグベースのオーバーレイを
 提供します。
 
-`ssmm` は意図的にスコープを絞っています: systemd `ExecStartPre` 経由で生成した
-`.env` ファイルを `EnvironmentFile=` で読み込む Linux サービス運用を前提と
-しています。この構成に当てはまるなら、シェルスクリプトの定型句をかなり
-削減できる程度には意見を持ったツールです。
+`ssmm` は exec モード専用です: `ssmm exec` が parameter を解決し、`execvp` 経由で
+子プロセスの environ に直接注入します — **`.env` ファイルはディスクに書き出しません**。
+`sync` コマンドは削除されました。`ssmm exec`、または `ssmm migrate-to-exec` /
+`ssmm onboard` で systemd drop-in を生成してください。
 
 ## なぜ SSM wrapper を自作するのか
 
-2 つの配送モード、同じ prefix 規約とオーバーレイルール:
+secret はファイルシステムに触れません:
 
-- **`ssmm sync`**: systemd が `EnvironmentFile=` で読み込む `.env` ファイル
-  (mode 0600) を生成。アプリ側の変更ゼロで平文 `.env` の drop-in 置き換え。
 - **`ssmm exec`**: `execvp` 経由で SSM 値を子プロセスの environ に直接注入 —
-  ディスクにファイルを残さない。脅威モデル上、ファイルシステムに平文 secret
-  を置けない場合に使用。
+  ディスクにファイルを残さない。親 env を継承し、SSM 値がオーバーレイします。
 
-トレードオフは [セキュリティモデル](#セキュリティモデル) を参照。
+詳細は [セキュリティモデル](#セキュリティモデル) を参照。
 
 その他の設計判断:
 
@@ -100,22 +97,17 @@ ssmm list --keys-only                            # 🔒 KEY (値は一切出な�
 ssmm list --all                                  # /myteam 配下の全アプリを横断
 ssmm list --tag env=prod
 
-# SSM → .env 同期 (systemd ExecStartPre 向け、mode 0600、冪等)
-ssmm sync --out ./.env
-# ssmm: wrote 10 variables to ./.env (app=10, shared=0, overlay=0)
-
-# strict モード: shared / tag キーが app キーに上書きされたら非ゼロ exit
-# (systemd ExecStartPre で有用 — 静かに分岐するより FAIL したい場面向け)
-ssmm sync --out ./.env --strict
-
-# .env ファイルを介さず SSM → プロセス environ に直接注入 (chamber スタイル)。
+# SSM → プロセス environ に直接注入 (chamber スタイル)。
 # 親 env は継承され、SSM 値がオーバーレイする。値はディスクに触れない。
 ssmm exec -- ./run.sh --flag value       # `--` を付けて子のフラグが食われないように
 ssmm exec --app myapp --include-tag shared=true -- python -m myapp
 # stderr: ssmm: exec ./run.sh with 10 variables (app=10, shared=0, overlay=0)
 
+# strict モード: shared / tag キーが app キーに上書きされたら非ゼロ exit
+ssmm exec --app myapp --strict -- ./run.sh
+
 # Variant overlay — `--app` は repeatable。後の --app が key 衝突時に勝つので、
-# 「common base + variant overlay」を重複なしで表現できる。`sync` / `list` も同じ構文。
+# 「common base + variant overlay」を重複なしで表現できる。`list` も同じ構文。
 ssmm exec --app knowledge-bot-common --app knowledge-bot-soumu -- /app/bin
 # stderr: ssmm: exec /app/bin with 20 variables (apps=knowledge-bot-common:17,knowledge-bot-soumu:3, shared=0, overlay=0)
 # 優先度 (低 → 高): shared < include-tag/manifest < apps[0] < apps[1] < ... < apps[N]
@@ -138,15 +130,14 @@ ssmm check --duplicates --values
 # Parameter 移行 — 3 段階の安全手順 (SSM は soft-delete が無いので慎重に)
 ssmm migrate /old-prefix/app /myteam/app                      # step 1: copy のみ
 ssmm migrate /old-prefix/app /myteam/app --delete-old         # step 2: dry-run + backup dump
-                                                              #   → /tmp/ssmm-migrate-backup-<ts>.json
+                                                              #   → <temp_dir>/ssmm-migrate-backup-<pid>-<nanos>/backup.json
 ssmm migrate /old-prefix/app /myteam/app --delete-old --confirm  # step 3: 実削除
 ```
 
-## 既存の sync unit を exec モードへ移行
+## exec モード用 systemd drop-in の生成
 
-既に sync モードで動作している unit (`ExecStartPre=ssmm sync ...` +
-`EnvironmentFile=...env`) を exec モードに切り替えたい場合、手編集ではなく
-`ssmm migrate-to-exec` で drop-in を生成します:
+既存 unit（例: `EnvironmentFile=` を使っていたもの）を `ssmm exec` に切り替えたい場合、
+手編集ではなく `ssmm migrate-to-exec` で drop-in を生成します:
 
 ```bash
 # dry-run (デフォルト): 提案 drop-in を stdout に出す
@@ -169,7 +160,7 @@ ssmm migrate-to-exec ... --apply
   (マシン共通の PATH 設定など) を保持します。それ以外は全てクリアされ、
   古い `.env` が読まれなくなります。
 - `--pre-exec CMD` はクリア後に `ExecStartPre=` を再投入します。元の
-  `ExecStartPre` に `ssmm sync` 以外の前処理 (playwright install、キャッシュ
+  `ExecStartPre` に secret 注入以外の前処理 (playwright install、キャッシュ
   warm 等) が混ざっていた場合、残したいものだけを列挙してください。
 - `--apply` で `<drop-in-dir>/exec-mode.conf` を書き込み、
   `systemctl [--user|--system] daemon-reload` を実行します。`--apply` なしは
@@ -219,23 +210,12 @@ ssmm onboard ... --apply
 
 ## systemd 統合
 
-脅威モデルに応じて 2 形態から選べます。どちらも user-scoped systemd unit
-(下の例) にもシステムワイドにも使えます。
+user-scoped systemd unit (下の例) にもシステムワイドにも使えます。
 
 ```ini
-# (a) sync モード — アプリの横に mode 0600 の .env を配置してから起動。
-# EnvironmentFile= を読む既存アプリはそのまま動く。
+# exec モード — ディスクに .env なし。ssmm exec が自身をアプリに置換し、
+# SSM 値を environ で渡す。
 # ~/.config/systemd/user/myapp.service
-[Service]
-Environment=SSMM_PREFIX_ROOT=/myteam
-ExecStartPre=/home/you/.cargo/bin/ssmm sync --app myapp --out /opt/myapp/.env
-EnvironmentFile=/opt/myapp/.env
-ExecStart=/opt/myapp/run.sh
-```
-
-```ini
-# (b) exec モード — ディスクに .env なし。ssmm exec が自身をアプリに置換し、
-# SSM 値を environ で渡す。平文ファイルを disk に残せないとき向け。
 [Service]
 Environment=SSMM_PREFIX_ROOT=/myteam
 ExecStart=/home/you/.cargo/bin/ssmm exec --app myapp -- /opt/myapp/run.sh
@@ -243,14 +223,14 @@ ExecStart=/home/you/.cargo/bin/ssmm exec --app myapp -- /opt/myapp/run.sh
 
 注意:
 
-- `ssmm sync` は冪等: 生成内容が既存ファイルと byte-for-byte 一致すれば
-  no-op (`ssmm: no change`)。
 - `ssmm exec` は `execvp` を使うので systemd は子プロセスを直接認識します —
   `Type=simple` セマンティクス、シグナル配送、MainPID、journal 出力全てが
   systemd がアプリを直接起動したかのように動作します。supervisor ラッパー
   不要。
-- exec モードでは必ず子コマンドの前に `--` を置いてください。子の
+- 必ず子コマンドの前に `--` を置いてください。子の
   (`--port`, `-H` 等の) フラグが ssmm に食われないようにするためです。
+- unit の起動時に SSM を呼ぶ AWS 認証/PATH が必要です
+  (例: EC2 instance profile)。
 
 ## 共有 namespace とタグオーバーレイ
 
@@ -263,9 +243,9 @@ ssmm put --app shared --env /path/shared.env
 # または既存の per-app parameter に shared タグを付ける
 ssmm tag add kintone-api-token shared=true
 
-# sync は自動で /<prefix>/shared/* をオーバーレイ (`--no-shared` で無効化)
+# exec は自動で /<prefix>/shared/* をオーバーレイ (`--no-shared` で無効化)
 # タグマッチしたものは --include-tag で取り込み
-ssmm sync --include-tag shared=true
+ssmm exec --include-tag shared=true -- ./run.sh
 ```
 
 同じキー名が複数レイヤーに現れたときの優先順位:
@@ -280,7 +260,7 @@ ssmm sync --include-tag shared=true
 ["/myteam/overlay-a/foo", "/myteam/overlay-b/bar"]
 ```
 
-`ssmm exec` / `ssmm sync` は `--app`（または CWD basename）で要求されたアプリの
+`ssmm exec` は `--app`（または CWD basename）で要求されたアプリの
 リストを自動で読み込みます。優先度は `--include-tag` と同じです。
 ユニットに `--include-tag` を書く必要はありません。空配列 `[]` は
 「このアプリにオーバーレイ依存なし」を表す有効なマニフェストです。
@@ -294,17 +274,29 @@ ssmm sync --include-tag shared=true
 かつそのアプリのパラメータが ParameterNotFound のときだけです。JSON 不正・
 SecureString・API 権限エラーではフォールバックせず失敗します。どちらの
 マニフェストも無い場合、`--strict` ではエラーになります。`--no-manifest` を
-`exec`/`sync` に渡すとマニフェストを読み込まず、警告も出しません。
+`exec` に渡すとマニフェストを読み込まず、警告も出しません。
 
 意図したアプリ間・レイヤー間のキー上書きがある場合は、`--strict` と一緒に
 `--allow-override KEY`（複数指定またはカンマ区切り）を渡すと、そのキーだけ
 衝突を許可できます。
 
 manifest パラメータは **String**（SecureString 不可）にしてください。
-`ssmm exec`/`sync` を実行する全ロールに `<prefix>/ssmm/manifests/*` と
+`ssmm exec` を実行する全ロールに `<prefix>/ssmm/manifests/*` と
 （旧フォールバック利用中は）`<prefix>/ssmm/manifest` の `ssm:GetParameters`
 が必要です。manifest は運用リポジトリで管理し、普段の IaC/デプロイ手段で
 反映します。
+
+### Terraform / IaC との共存
+
+`<prefix>/ssmm/*` は ssmm 自身のメタデータ用 namespace で、通常は Terraform
+（`<prefix>/ssmm/manifests/<app>` を `aws_ssm_parameter` で管理）が担当します。
+`<prefix>/<app>/*` と `<prefix>/shared/*` の secret は ssmm 管理のままです。
+両者が喧嘩しないよう、ssmm は **`<prefix>/ssmm/*` 配下の変更を拒否** します:
+`put`/`set`/`onboard`、`delete`（単体・`-r`、親 prefix を `-r` で消す場合も含む）、
+`tag add`/`tag remove`、`migrate`（移行先と `--delete-old` の削除元）が
+エラーになり、IaC 側で変更するよう案内します。読み取り（`list`、`show`、
+`exec`、`check`、`dirs`）は引き続き可能です。ssmm は `terraform` の実行も
+state の読み取りもしません。manifest は Terraform、secret は ssmm の分担です。
 
 ## 自動検出
 
@@ -378,45 +370,31 @@ ssmm --kms-key-id alias/myteam-ssm put --env .env
 
 ## セキュリティモデル
 
-`ssmm` は **堅牢な secret manager ではありません**。SSM 上の `.env` 互換
-レイヤーに過ぎません。脅威モデルに応じて判断し、適切な配送モード
-(`sync` か `exec`) を選んでください。
-
-### `ssmm sync` が実際にやること
-
-`ssmm sync` は `GetParametersByPath` を `--with-decryption` 付きで呼び、
-結果の `KEY=VALUE` 行を出力 path に書き、`chmod 0600` します。復号された
-SecureString 値は以下に存在します:
-
-1. `ssmm sync` を実行しているホストのメモリ上
-2. ディスク上のファイル (mode 0600、所有者のみ読み取り可)
-3. `systemd` が `EnvironmentFile=` を読み込んだ後のターゲットプロセスの
-   environ (同 UID / root から `/proc/<pid>/environ` で読める)
-
-### `ssmm exec` が実際にやること
-
-`ssmm exec` は同じ `GetParametersByPath` + 復号を行いますが、その後
+`ssmm` は **堅牢な secret manager ではありません**。SSM の小さな便宜レイヤーです。
+`ssmm exec` は `GetParametersByPath` を `--with-decryption` 付きで呼び、その後
 `execvp` で子コマンドに置換し、SSM 値を継承 environ に追加します。復号された
 SecureString 値は以下に存在します:
 
 1. SSM fetch 中のホストのメモリ上
 2. 子プロセスの environ (同 UID / root から `/proc/<pid>/environ` で読める)
 
-つまり **`sync` の step 2 (ディスク上のファイル) が `exec` には存在しない** —
-これが両モードの主要な違いです。
+**`.env` ファイルはディスクに書き出しません**（`sync` コマンドは削除済み）。
 
-### どちらのモードでも防げること
+### `ssmm exec` が防げること
 
 - 平文 `.env` の git へのうっかりコミット (SSM が source of truth)
 - SSM 読み取り権限はあるがホストログイン権限のない同僚
 - ホスト間のドリフト (手でコピーした `.env` に対する中央管理)
+- **バックアップ漏洩**: 平文ファイルが無いので `/opt/myapp/` のバックアップが
+  secret を漏らさない (バックアップがプロセスメモリや `/proc` まで取る稀な
+  ケースは除く)。
 
-### どちらのモードでも防げないこと
+### `ssmm exec` が防げないこと
 
 - **同 UID プロセスのスヌーピング**: `/proc/<pid>/environ` は同 UID プロセス
-  (と root) から読み取り可能。アプリ起動後、両モードとも値を露出します。
+  (と root) から読み取り可能。アプリ起動後、値を露出します。
 - **ホスト侵害**: ファイルシステム読み取り権限を持つ攻撃者はプロセス
-  environ を見えます。`sync` ではさらに平文 `.env` も見えます。
+  environ を見えます。
 - **systemd journal / CloudWatch ログ経由の漏洩**: `ssmm` は parameter の
   **値が error メッセージや log 出力に一切現れない** よう設計されています
   (parameter 名 / 件数 / 長さ / SHA-256 ハッシュのみ)。もし stderr や
@@ -424,16 +402,7 @@ SecureString 値は以下に存在します:
   です。CloudWatch / fluent-bit / Datadog log への統合時は、独自ラッパーも
   この規律を守っているか確認してください。
 
-### `exec` が `sync` に対して追加で防げること
-
-- **バックアップ漏洩**: 平文ファイルが無いので `/opt/myapp/` のバックアップが
-  secret を漏らさない (バックアップがプロセスメモリや `/proc` まで取る稀な
-  ケースは除く)。
-- **同一ホストの別 UID からのファイル読み取り**: sync の `.env` は 0600 だが
-  ファイルであることには変わりない。`exec` モードの値はプロセスの environ
-  にしか存在せず、カーネルのプロセス分離で保護される。
-
-### 脅威モデルがいずれのモードよりも厳しい場合
+### 脅威モデルがこれより厳しい場合
 
 同 UID environ 露出すら避けたいなら次のツール群を検討:
 
@@ -476,24 +445,6 @@ SecureString 値は以下に存在します:
 - AWS 上でない → SOPS + age、dotenv-vault、または Doppler。
 - アプリがランタイム (プロセス起動時ではなく) で secret を取得する必要がある →
   AWS Secrets Manager / Parameter Store SDK をアプリから直接呼び出し。
-
-## Claude Code skill (bundled)
-
-このリポジトリには [Claude Code](https://docs.claude.com/en/docs/agents-and-tools/claude-code/overview)
-用の skill が `.claude/skills/ssmm/SKILL.md` に同梱されており、典型的な
-`put → sync → systemd` ワークフロー、移行パターン、SecureString ヒュー
-リスティックの上書きスイッチなどをカバーしています。Claude Code を使うなら
-symlink か copy で取り込み可能:
-
-```bash
-# 方法 1: symlink (git pull で更新が追随)
-ln -s $(pwd)/.claude/skills/ssmm ~/.claude/skills/ssmm
-
-# 方法 2: copy (clone 時点で固定)
-cp -r .claude/skills/ssmm ~/.claude/skills/ssmm
-```
-
-以後、Claude Code セッションで `/ssmm` を叩くとワークフローが展開されます。
 
 ## ライセンス
 

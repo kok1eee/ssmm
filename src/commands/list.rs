@@ -11,7 +11,7 @@ use crate::ssm::{
     get_parameters_by_names, get_parameters_by_path, names_filtered_by_tags, ssm_name_to_env_key,
     ssm_name_to_env_key_from_root,
 };
-use crate::util::{DisplayMode, print_entry};
+use crate::util::{DisplayMode, format_entry};
 
 pub async fn cmd_list(
     client: &Client,
@@ -52,22 +52,13 @@ pub async fn cmd_list(
             println!("(no parameters under {})", prefix.dimmed());
             return Ok(());
         }
-        let mut entries: Vec<(String, String, bool)> = params
-            .iter()
-            .map(|p| {
-                let key = ssm_name_to_env_key(p.name().unwrap_or_default(), &prefix);
-                let value = p.value().unwrap_or_default().to_string();
-                let secure = matches!(p.r#type(), Some(&ParameterType::SecureString));
-                (key, value, secure)
-            })
-            .collect();
-        entries.sort_by(|a, b| a.0.cmp(&b.0));
+        let entries = collect_entries(&params, &prefix);
         println!(
             "{}",
             format!("# {} ({} variables)", prefix, entries.len()).dimmed()
         );
         for (k, v, secure) in entries {
-            print_entry(&k, Some(&v), secure, mode, "");
+            println!("{}", format_entry(&k, Some(&v), secure, mode, ""));
         }
         return Ok(());
     }
@@ -81,18 +72,9 @@ pub async fn cmd_list(
             println!("  {}", "(no parameters)".dimmed());
             continue;
         }
-        let mut entries: Vec<(String, String, bool)> = params
-            .iter()
-            .map(|p| {
-                let key = ssm_name_to_env_key(p.name().unwrap_or_default(), &prefix);
-                let value = p.value().unwrap_or_default().to_string();
-                let secure = matches!(p.r#type(), Some(&ParameterType::SecureString));
-                (key, value, secure)
-            })
-            .collect();
-        entries.sort_by(|a, b| a.0.cmp(&b.0));
+        let entries = collect_entries(&params, &prefix);
         for (k, v, secure) in entries {
-            print_entry(&k, Some(&v), secure, mode, "  ");
+            println!("{}", format_entry(&k, Some(&v), secure, mode, "  "));
         }
     }
     Ok(())
@@ -133,7 +115,21 @@ fn print_by_app(params: &[Parameter], mode: DisplayMode) {
         entries.sort_by(|a, b| a.0.cmp(&b.0));
         println!("{}", format!("[{}]", app_name).bold().cyan());
         for (k, v, secure) in entries {
-            print_entry(&k, Some(&v), secure, mode, "  ");
+            println!("{}", format_entry(&k, Some(&v), secure, mode, "  "));
         }
     }
+}
+
+fn collect_entries(params: &[Parameter], prefix: &str) -> Vec<(String, String, bool)> {
+    let mut entries: Vec<(String, String, bool)> = params
+        .iter()
+        .map(|p| {
+            let key = ssm_name_to_env_key(p.name().unwrap_or_default(), prefix);
+            let value = p.value().unwrap_or_default().to_string();
+            let secure = matches!(p.r#type(), Some(&ParameterType::SecureString));
+            (key, value, secure)
+        })
+        .collect();
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    entries
 }

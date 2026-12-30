@@ -43,92 +43,61 @@ async fn main() -> Result<()> {
         cli.kms_key_id,
     )?;
 
-    let config = aws_config::defaults(aws_config::BehaviorVersion::latest())
-        .retry_config(aws_config::retry::RetryConfig::adaptive().with_max_attempts(10))
-        .load()
-        .await;
-    let client = Client::new(&config);
-
+    // Local-only commands (migrate-to-exec) must not initialize the AWS SDK
+    // (no credential/IMDS probing). Only AWS-backed commands load the client.
     let result: Result<()> = match cli.command {
+        Command::MigrateToExec(args) => commands::migrate_to_exec::cmd_migrate_to_exec(args),
+        command => {
+            let config = aws_config::defaults(aws_config::BehaviorVersion::latest())
+                .retry_config(aws_config::retry::RetryConfig::adaptive().with_max_attempts(10))
+                .load()
+                .await;
+            let client = Client::new(&config);
+            dispatch(&client, command).await
+        }
+    };
+
+    result.map_err(add_aws_auth_hint)
+}
+
+async fn dispatch(client: &Client, command: Command) -> Result<()> {
+    match command {
         Command::List {
             apps,
             all,
             keys_only,
             reveal,
             tags,
-        } => commands::list::cmd_list(&client, apps, all, keys_only, reveal, tags).await,
-        Command::Put(args) => commands::put::cmd_put(&client, args).await,
-        Command::Set(args) => commands::set::cmd_set(&client, args).await,
+        } => commands::list::cmd_list(client, apps, all, keys_only, reveal, tags).await,
+        Command::Put(args) => commands::put::cmd_put(client, args).await,
+        Command::Set(args) => commands::set::cmd_set(client, args).await,
         Command::Delete {
             target,
             app,
             yes,
             recursive,
-        } => commands::delete::cmd_delete(&client, target, app, yes, recursive).await,
-        Command::Show { key, app } => commands::show::cmd_show(&client, key, app).await,
-        Command::Dirs => commands::dirs::cmd_dirs(&client).await,
-        Command::Sync {
-            apps,
-            out,
-            no_shared,
-            no_manifest,
-            include_tags,
-            strict,
-            allow_overrides,
-        } => {
-            commands::sync::cmd_sync(
-                &client,
-                apps,
-                out,
-                no_shared,
-                no_manifest,
-                include_tags,
-                strict,
-                &allow_overrides,
-            )
-            .await
-        }
-        Command::Exec {
-            apps,
-            no_shared,
-            no_manifest,
-            include_tags,
-            strict,
-            allow_overrides,
-            cmd,
-        } => {
-            commands::exec::cmd_exec(
-                &client,
-                apps,
-                no_shared,
-                no_manifest,
-                include_tags,
-                strict,
-                &allow_overrides,
-                cmd,
-            )
-            .await
-        }
-        Command::MigrateToExec(args) => commands::migrate_to_exec::cmd_migrate_to_exec(args),
+        } => commands::delete::cmd_delete(client, target, app, yes, recursive).await,
+        Command::Show { key, app } => commands::show::cmd_show(client, key, app).await,
+        Command::Dirs => commands::dirs::cmd_dirs(client).await,
+        Command::Exec { overlay, cmd } => commands::exec::cmd_exec(client, overlay, cmd).await,
+        Command::MigrateToExec(_) => unreachable!("handled before AWS client creation"),
         Command::Migrate {
             old_prefix,
             new_prefix,
             delete_old,
             confirm,
         } => {
-            commands::migrate::cmd_migrate(&client, old_prefix, new_prefix, delete_old, confirm)
+            commands::migrate::cmd_migrate(client, old_prefix, new_prefix, delete_old, confirm)
                 .await
         }
         Command::Check {
             duplicates,
             values,
             show_values,
-        } => commands::check::cmd_check(&client, duplicates, values, show_values).await,
-        Command::Tag { action } => commands::tag::cmd_tag(&client, action).await,
-        Command::Onboard(args) => commands::onboard::cmd_onboard(&client, args).await,
-    };
-
-    result.map_err(add_aws_auth_hint)
+        } => commands::check::cmd_check(client, duplicates, values, show_values).await,
+        Command::Tag { action } => commands::tag::cmd_tag(client, action).await,
+        Command::Onboard(args) => commands::onboard::cmd_onboard(client, args).await,
+    }
 }
 
 const AWS_AUTH_HINT: &str = "AWS の認証が切れている可能性があります。`aws sso login` などで再ログインしてから再実行してください";

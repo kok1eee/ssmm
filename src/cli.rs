@@ -5,7 +5,7 @@ use std::path::PathBuf;
 #[command(
     name = "ssmm",
     version,
-    about = "AWS SSM Parameter Store helper for team-scoped .env sync"
+    about = "AWS SSM Parameter Store helper for team-scoped secret injection"
 )]
 pub struct Cli {
     /// Root prefix all parameters live under (REQUIRED).
@@ -90,44 +90,8 @@ pub enum Command {
     },
     /// List all app namespaces under the configured prefix with parameter counts
     Dirs,
-    /// Sync SSM -> .env (app + /<prefix>/shared/* + manifest/tagged overlays).
-    ///
-    /// Overlay parameters listed for each requested app in
-    /// <prefix>/ssmm/manifests/<app> (JSON array of full parameter names) or the
-    /// legacy <prefix>/ssmm/manifest (JSON: {"apps":{"<app>":[...]}}).
-    /// are loaded automatically; --include-tag is optional for extra tag matches.
-    ///
-    /// `--app` is repeatable. Multiple `--app a --app b` merge in the
-    /// order given (last wins on key collisions), which lets a variant
-    /// overlay a common base — e.g. `--app knowledge-bot-common --app
-    /// knowledge-bot-soumu`. Precedence: shared < include-tag/manifest < apps[0]
-    /// < apps[1] < ... < apps[N]. With `--strict`, any collision between
-    /// layers exits non-zero.
-    Sync {
-        #[arg(long = "app", action = ArgAction::Append, value_name = "APP")]
-        apps: Vec<String>,
-        #[arg(long, short, default_value = "./.env")]
-        out: PathBuf,
-        /// Skip /<prefix>/shared/* overlay (default: included)
-        #[arg(long)]
-        no_shared: bool,
-        /// Skip the manifest overlay (<prefix>/ssmm/manifests/<app> and legacy manifest) and its missing warning
-        #[arg(long)]
-        no_manifest: bool,
-        /// Also include parameters matching tag (repeatable; manifest overlays load automatically)
-        #[arg(long = "include-tag", action = ArgAction::Append, value_name = "KEY=VALUE")]
-        include_tags: Vec<String>,
-        /// Exit with non-zero status on any cross-layer key collision
-        /// (shared/tag overridden by an app, or one app overridden by a
-        /// later app). Without this flag collisions warn to stderr.
-        #[arg(long)]
-        strict: bool,
-        /// With --strict, allow intentional overrides of KEY (repeatable or comma-separated)
-        #[arg(long = "allow-override", action = ArgAction::Append, value_name = "KEY")]
-        allow_overrides: Vec<String>,
-    },
-    /// Generate a systemd drop-in that switches a unit from sync-mode
-    /// (EnvironmentFile= .env) to exec-mode (`ssmm exec` direct injection).
+    /// Generate a systemd drop-in that runs a unit via `ssmm exec`
+    /// (SSM values injected directly, no `.env` on disk).
     ///
     /// By default this is a dry-run: the drop-in is printed to stdout. Pass
     /// `--apply` to write the file and run `systemctl daemon-reload`. Revert
@@ -143,9 +107,9 @@ pub enum Command {
     MigrateToExec(MigrateToExecArgs),
     /// Exec a command with SSM parameters injected as env vars (no .env on disk).
     ///
-    /// Resolves parameters the same way as `sync` (app + shared overlay +
-    /// manifest/include-tag overlay), then replaces the current process with the
-    /// given command (execvp). Overlay parameters listed in
+    /// Resolves parameters from app + shared overlay + manifest/include-tag
+    /// overlay, then replaces the current process with the given command
+    /// (execvp). Overlay parameters listed in
     /// <prefix>/ssmm/manifests/<app> (legacy <prefix>/ssmm/manifest fallback)
     /// are loaded automatically for the requested apps.
     /// Values never touch the filesystem. Parent environment variables are
@@ -155,25 +119,8 @@ pub enum Command {
     /// with `soumu` overriding `common` on key collisions (last wins).
     /// Precedence: shared < include-tag/manifest < apps[0] < apps[1] < ... < apps[N].
     Exec {
-        #[arg(long = "app", action = ArgAction::Append, value_name = "APP")]
-        apps: Vec<String>,
-        /// Skip /<prefix>/shared/* overlay (default: included)
-        #[arg(long)]
-        no_shared: bool,
-        /// Skip the manifest overlay (<prefix>/ssmm/manifests/<app> and legacy manifest) and its missing warning
-        #[arg(long)]
-        no_manifest: bool,
-        /// Also include parameters matching tag (repeatable; manifest overlays load automatically)
-        #[arg(long = "include-tag", action = ArgAction::Append, value_name = "KEY=VALUE")]
-        include_tags: Vec<String>,
-        /// Exit with non-zero status on any cross-layer key collision
-        /// (shared/tag overridden by an app, or one app overridden by a
-        /// later app). Without this flag collisions warn to stderr.
-        #[arg(long)]
-        strict: bool,
-        /// With --strict, allow intentional overrides of KEY (repeatable or comma-separated)
-        #[arg(long = "allow-override", action = ArgAction::Append, value_name = "KEY")]
-        allow_overrides: Vec<String>,
+        #[command(flatten)]
+        overlay: OverlayOptions,
         /// Command and arguments to exec (use `--` before the command so
         /// flags destined for the child are not consumed by ssmm)
         #[arg(
@@ -195,7 +142,8 @@ pub enum Command {
         #[arg(long)]
         delete_old: bool,
         /// Actually perform the delete step of --delete-old. A JSON backup is
-        /// written to /tmp/ssmm-migrate-backup-<timestamp>.json in either case.
+        /// written to <temp_dir>/ssmm-migrate-backup-<pid>-<nanos>/backup.json
+        /// (mode 0600, dir 0700) in either case.
         #[arg(long)]
         confirm: bool,
     },
@@ -206,7 +154,7 @@ pub enum Command {
         #[arg(long)]
         values: bool,
         /// Reveal actual values in --values output (default: SHA-256 prefix only)
-        #[arg(long)]
+        #[arg(long, requires = "values")]
         show_values: bool,
     },
     /// Manage tags on existing parameters
@@ -239,111 +187,9 @@ pub enum Command {
     Set(SetArgs),
 }
 
+/// Options shared by put/set/onboard for parameter type selection and tags.
 #[derive(Args)]
-pub struct SetArgs {
-    /// One or more KEY names. ssmm prompts (no echo) for each value in
-    /// order. Do NOT include `=VALUE` here — use `put` for that.
-    #[arg(value_name = "KEY", required = true)]
-    pub keys: Vec<String>,
-    #[arg(long)]
-    pub app: Option<String>,
-    /// Force ALL values to String (ignores per-key overrides and heuristic)
-    #[arg(long)]
-    pub plain_all: bool,
-    /// Force specific keys to String (repeatable: --plain-key LOG_DIR)
-    #[arg(long = "plain-key", action = ArgAction::Append, value_name = "KEY")]
-    pub plain_keys: Vec<String>,
-    /// Force specific keys to SecureString (repeatable: --secure DATABASE_URL)
-    #[arg(long = "secure", action = ArgAction::Append, value_name = "KEY")]
-    pub secure_keys: Vec<String>,
-    /// Extra tags (repeatable: --tag env=prod --tag owner=backend)
-    /// `app` tag is always attached automatically.
-    #[arg(long = "tag", action = ArgAction::Append, value_name = "KEY=VALUE")]
-    pub tags: Vec<String>,
-}
-
-#[derive(Args)]
-pub struct PutArgs {
-    #[arg(value_name = "KEY=VALUE")]
-    pub pairs: Vec<String>,
-    /// Read KEY=VALUE pairs from a .env file
-    #[arg(long)]
-    pub env: Option<PathBuf>,
-    #[arg(long)]
-    pub app: Option<String>,
-    /// Force ALL values to String (ignores per-key overrides and heuristic)
-    #[arg(long)]
-    pub plain_all: bool,
-    /// Force specific keys to String (repeatable: --plain-key LOG_DIR --plain-key DB_HOST)
-    #[arg(long = "plain-key", action = ArgAction::Append, value_name = "KEY")]
-    pub plain_keys: Vec<String>,
-    /// Force specific keys to SecureString (repeatable: --secure DATABASE_URL)
-    #[arg(long = "secure", action = ArgAction::Append, value_name = "KEY")]
-    pub secure_keys: Vec<String>,
-    /// Extra tags (repeatable: --tag env=prod --tag owner=backend)
-    /// `app` tag is always attached automatically.
-    #[arg(long = "tag", action = ArgAction::Append, value_name = "KEY=VALUE")]
-    pub tags: Vec<String>,
-}
-
-#[derive(Args)]
-pub struct MigrateToExecArgs {
-    /// systemd unit name (e.g. `myapp.service`)
-    #[arg(long, value_name = "UNIT")]
-    pub unit: String,
-    /// SSM app name to inject (dash-case tail of /<prefix>/<app>/...)
-    #[arg(long)]
-    pub app: String,
-    /// Full command to exec after SSM injection. Paste the existing
-    /// `ExecStart=` value from `systemctl cat <unit>` here.
-    /// Example: --exec-cmd "/usr/bin/uv run python app.py --mode prod"
-    #[arg(long, value_name = "CMD")]
-    pub exec_cmd: String,
-    /// Target system-wide systemd instead of --user (default: user)
-    #[arg(long)]
-    pub system: bool,
-    /// EnvironmentFile= entries to keep (not SSM-derived, e.g. sdtab
-    /// common env). Repeatable. Written with `-` prefix so missing files
-    /// don't break startup.
-    #[arg(long = "keep-env-file", action = ArgAction::Append, value_name = "PATH")]
-    pub keep_env_files: Vec<PathBuf>,
-    /// ExecStartPre= entries to set (replaces any existing ExecStartPre).
-    /// Repeatable; order preserved. Omit to clear ExecStartPre entirely.
-    #[arg(long = "pre-exec", action = ArgAction::Append, value_name = "CMD")]
-    pub pre_execs: Vec<String>,
-    /// Absolute path to ssmm binary used in the generated ExecStart=.
-    /// Default: `$HOME/.cargo/bin/ssmm` (stable install location —
-    /// do not use a `target/release/` path, which `cargo clean` removes).
-    #[arg(long, value_name = "PATH")]
-    pub ssmm_bin: Option<PathBuf>,
-    /// Actually write the drop-in and run `systemctl daemon-reload`.
-    /// Without this flag the drop-in is printed to stdout.
-    #[arg(long)]
-    pub apply: bool,
-    /// Omit `--app <app>` from the generated `ExecStart=` and emit
-    /// `WorkingDirectory=<cwd>` instead, so the running binary auto-detects
-    /// the app from the CWD basename. Handy for sdtab-driven drop-ins where
-    /// the unit's working directory already matches the app slug.
-    /// Uses `$PWD` at the time `ssmm migrate-to-exec` runs.
-    #[arg(long)]
-    pub cwd_app: bool,
-}
-
-#[derive(Args)]
-pub struct OnboardArgs {
-    /// systemd unit name (e.g. `myapp.service`)
-    #[arg(long, value_name = "UNIT")]
-    pub unit: String,
-    /// SSM app name (dash-case tail of /<prefix>/<app>/...)
-    #[arg(long)]
-    pub app: String,
-    /// .env file to put into SSM (required; this is the onboard input)
-    #[arg(long, value_name = "PATH")]
-    pub env: PathBuf,
-    /// Full command to exec after SSM injection (paste ExecStart= from
-    /// `systemctl cat <unit>`)
-    #[arg(long, value_name = "CMD")]
-    pub exec_cmd: String,
+pub struct TypeOptions {
     /// Force ALL values to String (ignores per-key overrides and heuristic)
     #[arg(long)]
     pub plain_all: bool,
@@ -356,35 +202,110 @@ pub struct OnboardArgs {
     /// Extra tags (repeatable: --tag env=prod). `app` tag is added automatically.
     #[arg(long = "tag", action = ArgAction::Append, value_name = "KEY=VALUE")]
     pub tags: Vec<String>,
-    /// Target system-wide systemd instead of --user
+}
+
+/// Drop-in writing options shared by migrate-to-exec and onboard.
+#[derive(Args)]
+pub struct DropInOptions {
+    /// systemd unit name (e.g. `myapp.service`)
+    #[arg(long, value_name = "UNIT")]
+    pub unit: String,
+    /// SSM app name to inject (dash-case tail of /<prefix>/<app>/...)
+    #[arg(long)]
+    pub app: String,
+    /// Full command to exec after SSM injection. Paste the existing
+    /// `ExecStart=` value from `systemctl cat <unit>` here.
+    #[arg(long, value_name = "CMD")]
+    pub exec_cmd: String,
+    /// Target system-wide systemd instead of --user (default: user)
     #[arg(long)]
     pub system: bool,
-    /// EnvironmentFile= entries to keep (repeatable)
+    /// EnvironmentFile= entries to keep (repeatable). Written with `-`
+    /// prefix so missing files don't break startup.
     #[arg(long = "keep-env-file", action = ArgAction::Append, value_name = "PATH")]
     pub keep_env_files: Vec<PathBuf>,
-    /// ExecStartPre= entries to set (repeatable)
+    /// ExecStartPre= entries to set (replaces any existing ExecStartPre).
     #[arg(long = "pre-exec", action = ArgAction::Append, value_name = "CMD")]
     pub pre_execs: Vec<String>,
-    /// Absolute path to ssmm binary used in generated ExecStart=.
+    /// Absolute path to ssmm binary used in the generated ExecStart=.
     /// Default: `$HOME/.cargo/bin/ssmm`.
     #[arg(long, value_name = "PATH")]
     pub ssmm_bin: Option<PathBuf>,
-    /// Replace existing SSM values if any keys already exist. Default:
-    /// fail on collision, so a prior secret rotation is not silently
-    /// overwritten. Has no effect when no collisions exist.
-    #[arg(long)]
-    pub overwrite: bool,
-    /// Actually perform put + write drop-in + daemon-reload.
-    /// Without this flag, prints the plan to stdout.
+    /// Actually write the drop-in and run `systemctl daemon-reload`.
     #[arg(long)]
     pub apply: bool,
     /// Omit `--app <app>` from the generated `ExecStart=` and emit
     /// `WorkingDirectory=<cwd>` instead, so the running binary auto-detects
-    /// the app from the CWD basename. Handy for sdtab-driven drop-ins where
-    /// the unit's working directory already matches the app slug.
-    /// Uses `$PWD` at the time `ssmm onboard` runs.
+    /// the app from the CWD basename.
     #[arg(long)]
     pub cwd_app: bool,
+}
+
+/// Overlay selection options for exec.
+#[derive(Args)]
+pub struct OverlayOptions {
+    #[arg(long = "app", action = ArgAction::Append, value_name = "APP")]
+    pub apps: Vec<String>,
+    /// Skip /<prefix>/shared/* overlay (default: included)
+    #[arg(long)]
+    pub no_shared: bool,
+    /// Skip the manifest overlay and its missing warning
+    #[arg(long)]
+    pub no_manifest: bool,
+    /// Also include parameters matching tag (repeatable; manifest overlays load automatically)
+    #[arg(long = "include-tag", action = ArgAction::Append, value_name = "KEY=VALUE")]
+    pub include_tags: Vec<String>,
+    /// Exit with non-zero status on any cross-layer key collision
+    #[arg(long)]
+    pub strict: bool,
+    /// With --strict, allow intentional overrides of KEY (repeatable or comma-separated)
+    #[arg(long = "allow-override", action = ArgAction::Append, value_name = "KEY")]
+    pub allow_overrides: Vec<String>,
+}
+
+#[derive(Args)]
+pub struct SetArgs {
+    /// One or more KEY names. ssmm prompts (no echo) for each value in
+    /// order. Do NOT include `=VALUE` here — use `put` for that.
+    #[arg(value_name = "KEY", required = true)]
+    pub keys: Vec<String>,
+    #[arg(long)]
+    pub app: Option<String>,
+    #[command(flatten)]
+    pub type_opts: TypeOptions,
+}
+
+#[derive(Args)]
+pub struct PutArgs {
+    #[arg(value_name = "KEY=VALUE")]
+    pub pairs: Vec<String>,
+    /// Read KEY=VALUE pairs from a .env file
+    #[arg(long)]
+    pub env: Option<PathBuf>,
+    #[arg(long)]
+    pub app: Option<String>,
+    #[command(flatten)]
+    pub type_opts: TypeOptions,
+}
+
+#[derive(Args)]
+pub struct MigrateToExecArgs {
+    #[command(flatten)]
+    pub drop_in: DropInOptions,
+}
+
+#[derive(Args)]
+pub struct OnboardArgs {
+    #[command(flatten)]
+    pub drop_in: DropInOptions,
+    /// .env file to put into SSM (required; this is the onboard input)
+    #[arg(long, value_name = "PATH")]
+    pub env: PathBuf,
+    #[command(flatten)]
+    pub type_opts: TypeOptions,
+    /// Replace existing SSM values if any keys already exist.
+    #[arg(long)]
+    pub overwrite: bool,
 }
 
 #[derive(Subcommand)]

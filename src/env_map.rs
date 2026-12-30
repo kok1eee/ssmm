@@ -27,13 +27,7 @@ pub fn app_manifest_param_name(app: &str) -> String {
 }
 
 /// アプリ別マニフェスト（JSON 配列）を検証して返す。
-pub fn manifest_paths_from_app_manifest(
-    content: &str,
-    param_name: &str,
-    prefix: &str,
-) -> Result<Vec<String>> {
-    let paths: Vec<String> = serde_json::from_str(content)
-        .with_context(|| format!("parse ssmm app manifest JSON ({})", param_name))?;
+fn validate_dedup_manifest_paths(paths: Vec<String>, prefix: &str) -> Result<Vec<String>> {
     let mut out: Vec<String> = Vec::with_capacity(paths.len());
     for path in paths {
         validate_manifest_path(&path, prefix)?;
@@ -42,6 +36,16 @@ pub fn manifest_paths_from_app_manifest(
     out.sort();
     out.dedup();
     Ok(out)
+}
+
+pub fn manifest_paths_from_app_manifest(
+    content: &str,
+    param_name: &str,
+    prefix: &str,
+) -> Result<Vec<String>> {
+    let paths: Vec<String> = serde_json::from_str(content)
+        .with_context(|| format!("parse ssmm app manifest JSON ({})", param_name))?;
+    validate_dedup_manifest_paths(paths, prefix)
 }
 
 fn manifest_string_value(
@@ -177,18 +181,13 @@ pub fn manifest_paths_for_apps(
     }
     let manifest: Manifest =
         serde_json::from_str(content).context("parse ssmm manifest JSON (<root>/ssmm/manifest)")?;
-    let mut out: Vec<String> = Vec::new();
+    let mut paths: Vec<String> = Vec::new();
     for app in apps {
-        if let Some(paths) = manifest.apps.get(app) {
-            for path in paths {
-                validate_manifest_path(path, prefix)?;
-                out.push(path.clone());
-            }
+        if let Some(entries) = manifest.apps.get(app) {
+            paths.extend(entries.iter().cloned());
         }
     }
-    out.sort();
-    out.dedup();
-    Ok(out)
+    validate_dedup_manifest_paths(paths, prefix)
 }
 
 /// overlay (tag/manifest) 内の env key 衝突と shared との衝突を検出する。
@@ -236,20 +235,69 @@ pub fn read_env_file(path: &Path) -> Result<Vec<(String, String)>> {
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
+        // Tolerate a leading `export ` (common in shell env files).
+        let line = line
+            .strip_prefix("export ")
+            .map(str::trim_start)
+            .unwrap_or(line);
         if let Some((k, v)) = line.split_once('=') {
-            let v = v.trim();
-            let v = v
-                .strip_prefix('"')
-                .and_then(|s| s.strip_suffix('"'))
-                .unwrap_or(v);
-            let v = v
-                .strip_prefix('\'')
-                .and_then(|s| s.strip_suffix('\''))
-                .unwrap_or(v);
-            out.push((k.trim().to_string(), v.to_string()));
+            out.push((k.trim().to_string(), parse_env_value(v.trim())));
         }
     }
     Ok(out)
+}
+
+fn parse_env_value(v: &str) -> String {
+    let v = v.trim();
+    if let Some(rest) = v.strip_prefix('"') {
+        let mut out = String::with_capacity(rest.len());
+        let mut chars = rest.chars();
+        let mut closed = false;
+        while let Some(c) = chars.next() {
+            match c {
+                '"' => {
+                    closed = true;
+                    break;
+                }
+                '\\' => match chars.next() {
+                    Some('n') => out.push('\n'),
+                    Some('r') => out.push('\r'),
+                    Some('t') => out.push('\t'),
+                    Some('"') => out.push('"'),
+                    Some('\\') => out.push('\\'),
+                    Some(other) => {
+                        // Unknown escape: keep the backslash verbatim.
+                        out.push('\\');
+                        out.push(other);
+                    }
+                    None => out.push('\\'),
+                },
+                other => out.push(other),
+            }
+        }
+        if closed {
+            // Anything after the closing quote (`# comment`) is ignored.
+            return out;
+        }
+    }
+    if let Some(rest) = v.strip_prefix('\'')
+        && let Some(end) = rest.find('\'')
+    {
+        // Anything after the closing quote (`# comment`) is ignored.
+        return rest[..end].to_string();
+    }
+    // Unquoted: drop an inline comment introduced by '#' at the start or
+    // after whitespace.
+    let mut end = v.len();
+    let mut prev_ws = true;
+    for (i, ch) in v.char_indices() {
+        if ch == '#' && prev_ws {
+            end = i;
+            break;
+        }
+        prev_ws = ch.is_whitespace();
+    }
+    v[..end].trim_end().to_string()
 }
 
 /// Validate an environment/SSM key. Keys are used both as env var names and
@@ -334,7 +382,7 @@ pub fn parse_tags(raw: &[String]) -> Result<Vec<(String, String)>> {
         .collect()
 }
 
-/// sync と exec で共有する、app + shared + tag overlay を畳み込んだ環境マップ。
+/// exec 用に、app + shared + tag overlay を畳み込んだ環境マップ。
 pub struct MergedEnv {
     pub map: BTreeMap<String, String>,
     /// 各 app の (name, fetched_count) を指定順で保持。単一 app 時は len=1。
@@ -435,6 +483,7 @@ pub async fn build_env_map(
         "warning:".yellow().bold()
     };
     let mut total_conflicts = 0usize;
+    let mut total_missing = 0usize;
     let found_names: HashSet<&str> = tag_params.iter().filter_map(|p| p.name()).collect();
     let missing_names: Vec<&str> = tag_param_names
         .iter()
@@ -442,7 +491,7 @@ pub async fn build_env_map(
         .map(String::as_str)
         .collect();
     if !missing_names.is_empty() {
-        total_conflicts += missing_names.len();
+        total_missing += missing_names.len();
         eprintln!(
             "{} {} overlay parameter(s) not found: {}",
             label,
@@ -597,6 +646,12 @@ pub async fn build_env_map(
 
     if strict && total_conflicts > 0 {
         bail!("aborted by --strict due to {} conflict(s)", total_conflicts);
+    }
+    if strict && total_missing > 0 {
+        bail!(
+            "aborted by --strict due to {} missing overlay parameter(s)",
+            total_missing
+        );
     }
 
     let app_params_counts = apps
@@ -896,6 +951,37 @@ mod tests {
             overlay_params_count: 0,
         };
         assert_eq!(me.apps_label(), "app=0");
+    }
+
+    #[test]
+    fn read_env_file_handles_export_comments_and_escapes() {
+        let mut f = NamedTempFile::new().unwrap();
+        writeln!(f, "export EXPORTED=yes").unwrap();
+        writeln!(f, "INLINE=value # trailing comment").unwrap();
+        writeln!(f, "HASHED=\"a # b\"").unwrap();
+        writeln!(f, "ESCAPED=\"line1\\nline2\"").unwrap();
+        writeln!(f, "SINGLE='literal # text'").unwrap();
+        writeln!(f, "QUOTED_COMMENT=\"secret\" # note").unwrap();
+        writeln!(f, "QUOTED_HASH=\"a\" # \"b\"").unwrap();
+        writeln!(f, "SINGLE_COMMENT='s # x' # note").unwrap();
+        writeln!(f, "EMPTY= # comment only").unwrap();
+        writeln!(f, "UNKNOWN_ESCAPE=\"a\\db\"").unwrap();
+        let result = read_env_file(f.path()).unwrap();
+        assert_eq!(
+            result,
+            vec![
+                ("EXPORTED".to_string(), "yes".to_string()),
+                ("INLINE".to_string(), "value".to_string()),
+                ("HASHED".to_string(), "a # b".to_string()),
+                ("ESCAPED".to_string(), "line1\nline2".to_string()),
+                ("SINGLE".to_string(), "literal # text".to_string()),
+                ("QUOTED_COMMENT".to_string(), "secret".to_string()),
+                ("QUOTED_HASH".to_string(), "a".to_string()),
+                ("SINGLE_COMMENT".to_string(), "s # x".to_string()),
+                ("EMPTY".to_string(), String::new()),
+                ("UNKNOWN_ESCAPE".to_string(), "a\\db".to_string()),
+            ]
+        );
     }
 
     #[test]

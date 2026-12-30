@@ -2,7 +2,7 @@ use anyhow::{Context, Result};
 use aws_sdk_ssm::Client;
 use colored::Colorize;
 
-use crate::app::{app_prefix, resolve_app};
+use crate::app::{app_prefix, ensure_mutable, resolve_app};
 use crate::ssm::{delete_parameters_batched, env_key_to_ssm_tail, get_parameters_by_path};
 use crate::util::confirm_prompt;
 
@@ -29,6 +29,11 @@ pub async fn cmd_delete(
             println!("(no parameters under {})", absolute);
             return Ok(());
         }
+        // Refuse the whole batch if it touches IaC-managed metadata, before
+        // deleting anything.
+        for p in &params {
+            ensure_mutable(p.name().unwrap_or_default())?;
+        }
         println!(
             "about to delete {} parameters under {}:",
             params.len(),
@@ -50,6 +55,7 @@ pub async fn cmd_delete(
             println!("  ✓ deleted {}", n);
         }
     } else {
+        ensure_mutable(&absolute)?;
         println!("delete {}", absolute.bold());
         if !yes && !confirm_prompt("proceed?")? {
             println!("aborted.");

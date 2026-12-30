@@ -1,29 +1,26 @@
-# ssmm — AWS SSM Parameter Store helper for team-scoped `.env` sync
+# ssmm — AWS SSM Parameter Store helper for team-scoped secret injection
 
 [![build](https://img.shields.io/badge/build-cargo-orange)]() [![license](https://img.shields.io/badge/license-MIT-blue)]()
 
 📖 **English** · [日本語](README.ja.md)
 
 A small Rust CLI that treats AWS SSM Parameter Store as the source of truth
-for a team's `.env` files, with a flat-key convention and tag-based overlays.
+for a team's secrets, with a flat-key convention and tag-based overlays.
 
-`ssmm` is intentionally narrow-scoped: it assumes you run Linux services
-(typically via systemd `ExecStartPre`) that consume a generated `.env` file
-with `EnvironmentFile=`. If that matches your setup, the tool is opinionated
-enough to remove a lot of shell-script boilerplate.
+`ssmm` is exec-mode only: `ssmm exec` resolves parameters and injects them
+directly into a child process's environment via `execvp` — **no `.env` file
+is ever written to disk**. The `sync` command was removed; use `ssmm exec`
+or generate a systemd drop-in with `ssmm migrate-to-exec` / `ssmm onboard`.
 
 ## Why another SSM wrapper?
 
-Two delivery modes, same prefix convention and overlay rules:
+Secrets never touch the filesystem:
 
-- **`ssmm sync`** materializes a `.env` file (mode 0600) that systemd loads
-  via `EnvironmentFile=`. Drop-in replacement for plaintext `.env` with zero
-  app-side changes.
 - **`ssmm exec`** injects SSM values directly into a child process's
-  environment via `execvp` — no file on disk. Use when your threat model
-  disallows plaintext secrets on the filesystem.
+  environment via `execvp` — no file on disk. Parent environment variables
+  are inherited; SSM values overlay them.
 
-See [Security model](#security-model) for the tradeoff.
+See [Security model](#security-model) for the details.
 
 Other opinions baked in:
 
@@ -108,27 +105,18 @@ ssmm list --keys-only                            # 🔒 KEY (no values at all)
 ssmm list --all                                  # across every app under /myteam
 ssmm list --tag env=prod
 
-# Sync SSM → .env (systemd ExecStartPre friendly, mode 0600, idempotent).
-# IMPORTANT: confirm the .env path is already in .gitignore BEFORE running
-# this in a repo. ssmm produces a plaintext, decrypted file — leaking it
-# to git is the #1 foot-gun. See `Security model` → `git-history protection`
-# below; pair with gitleaks + lefthook so a slip never reaches the remote.
-ssmm sync --out ./.env
-# ssmm: wrote 10 variables to ./.env (app=10, shared=0, overlay=0)
-
-# Strict mode: exit non-zero if a shared / tag key is overridden by an app key
-# (good for systemd ExecStartPre — you want the service to FAIL, not silently diverge)
-ssmm sync --out ./.env --strict
-
-# Or skip the .env file entirely — SSM → process env directly (chamber-style).
-# Parent env is inherited; SSM values overlay. Values never touch disk.
+# SSM → process env directly (chamber-style). Values never touch disk.
+# Parent env is inherited; SSM values overlay.
 ssmm exec -- ./run.sh --flag value       # use `--` so child flags aren't eaten
 ssmm exec --app myapp --include-tag shared=true -- python -m myapp
 # stderr: ssmm: exec ./run.sh with 10 variables (app=10, shared=0, overlay=0)
 
+# Strict mode: exit non-zero if a shared / tag key is overridden by an app key
+ssmm exec --app myapp --strict -- ./run.sh
+
 # Variant overlay — `--app` is repeatable. Later --app wins on key
 # collisions, so a "common" base + a variant overlay works without
-# duplication. Same --app syntax on `sync` and `list`.
+# duplication. Same --app syntax on `list`.
 ssmm exec --app knowledge-bot-common --app knowledge-bot-soumu -- /app/bin
 # stderr: ssmm: exec /app/bin with 20 variables (apps=knowledge-bot-common:17,knowledge-bot-soumu:3, shared=0, overlay=0)
 # Precedence (low → high): shared < include-tag/manifest < apps[0] < apps[1] < ... < apps[N]
@@ -151,15 +139,15 @@ ssmm check --duplicates --values
 # Migrate parameters — three safe steps (SSM has no soft-delete; go slow)
 ssmm migrate /old-prefix/app /myteam/app                      # step 1: copy only
 ssmm migrate /old-prefix/app /myteam/app --delete-old         # step 2: dry-run + backup dump
-                                                              #   → /tmp/ssmm-migrate-backup-<ts>.json
+                                                              #   → <temp_dir>/ssmm-migrate-backup-<pid>-<nanos>/backup.json
 ssmm migrate /old-prefix/app /myteam/app --delete-old --confirm  # step 3: actually delete sources
 ```
 
-## Migrating an existing sync unit to exec mode
+## Generating an exec-mode systemd drop-in
 
-If you already have units running in sync mode (`ExecStartPre=ssmm sync ...` +
-`EnvironmentFile=...env`) and want to switch to exec mode, generate the
-drop-in with `ssmm migrate-to-exec` instead of hand-editing:
+To switch an existing unit (for example one that used `EnvironmentFile=`) to
+`ssmm exec`, generate the drop-in with `ssmm migrate-to-exec` instead of
+hand-editing:
 
 ```bash
 # dry-run (default): prints the proposed drop-in
@@ -182,7 +170,7 @@ ssmm migrate-to-exec ... --apply
   (e.g. a machine-wide PATH setup). Everything else is cleared so the
   old `.env` stops being read.
 - `--pre-exec CMD` repopulates `ExecStartPre=` after clearing it; useful
-  when the original `ExecStartPre` mixed `ssmm sync` with other prep
+  when the original `ExecStartPre` mixed secret injection with other prep
   steps (playwright install, cache warm-up) — list only the steps you
   still need.
 - `--apply` writes `<drop-in-dir>/exec-mode.conf` and runs
@@ -262,23 +250,12 @@ ssmm onboard ... --apply
 
 ## systemd integration
 
-Two shapes, pick based on threat model. Both work with user-scoped
-systemd units (as shown below) and system units alike.
+Works with user-scoped systemd units (as shown below) and system units alike.
 
 ```ini
-# (a) sync-mode — drops a mode-0600 .env next to the app, then starts it.
-# Existing apps that read EnvironmentFile= work unchanged.
+# exec-mode — no .env on disk; ssmm exec replaces itself with the app,
+# passing SSM values via environ.
 # ~/.config/systemd/user/myapp.service
-[Service]
-Environment=SSMM_PREFIX_ROOT=/myteam
-ExecStartPre=/home/you/.cargo/bin/ssmm sync --app myapp --out /opt/myapp/.env
-EnvironmentFile=/opt/myapp/.env
-ExecStart=/opt/myapp/run.sh
-```
-
-```ini
-# (b) exec-mode — no .env on disk; ssmm exec replaces itself with the app,
-# passing SSM values via environ. Use when plaintext-on-disk is unacceptable.
 [Service]
 Environment=SSMM_PREFIX_ROOT=/myteam
 ExecStart=/home/you/.cargo/bin/ssmm exec --app myapp -- /opt/myapp/run.sh
@@ -286,13 +263,13 @@ ExecStart=/home/you/.cargo/bin/ssmm exec --app myapp -- /opt/myapp/run.sh
 
 Notes:
 
-- `ssmm sync` is idempotent: if the generated content matches the existing
-  file byte-for-byte, it's a no-op (`ssmm: no change`).
 - `ssmm exec` uses `execvp` so systemd sees the child process directly —
   `Type=simple` semantics, signal delivery, MainPID, and journal output all
   work as if systemd had started the app itself. No supervisor wrapper.
-- Always put `--` before the child command in exec mode, so flags for the
+- Always put `--` before the child command, so flags for the
   child (`--port`, `-H`, etc.) are not consumed by ssmm.
+- The unit needs runtime AWS credentials/PATH to call SSM when it starts
+  (e.g. an EC2 instance profile).
 
 ## Shared namespace and tag overlays
 
@@ -305,9 +282,9 @@ ssmm put --app shared --env /path/shared.env
 # Or tag an existing per-app parameter as shared
 ssmm tag add kintone-api-token shared=true
 
-# sync automatically overlays /<prefix>/shared/* (disable with --no-shared)
+# exec automatically overlays /<prefix>/shared/* (disable with --no-shared)
 # and any tag-matched parameter via --include-tag
-ssmm sync --include-tag shared=true
+ssmm exec --include-tag shared=true -- ./run.sh
 ```
 
 Precedence when the same key name appears in multiple layers:
@@ -322,7 +299,7 @@ per-app JSON manifest in SSM at `<prefix>/ssmm/manifests/<app>`:
 ["/myteam/overlay-a/foo", "/myteam/overlay-b/bar"]
 ```
 
-`ssmm exec` / `ssmm sync` load the listed parameters automatically for every
+`ssmm exec` loads the listed parameters automatically for every
 requested `--app` (or the CWD basename), with the same precedence as
 `--include-tag`. Units no longer need `--include-tag` flags. An empty array
 (`[]`) is a valid manifest meaning "this app has no overlay dependencies".
@@ -337,17 +314,30 @@ read only when at least one requested app has no per-app manifest, and only a
 missing per-app parameter (ParameterNotFound) triggers the fallback. Invalid
 JSON, SecureString manifests, and API permission errors always fail. When
 neither manifest exists, `--strict` fails instead of warning. Pass
-`--no-manifest` to `exec`/`sync` to skip manifests and missing warnings.
+`--no-manifest` to `exec` to skip manifests and missing warnings.
 
 When a deliberate cross-app or layer override of a key is expected, pass
 `--allow-override KEY` (repeatable or comma-separated) together with
 `--strict` to allow only those keys to collide.
 
 Manifest parameters must be **String** (not SecureString). Every runtime role
-that calls `ssmm exec`/`sync` needs `ssm:GetParameters` on
+that calls `ssmm exec` needs `ssm:GetParameters` on
 `<prefix>/ssmm/manifests/*` and, while the legacy fallback is in use,
 `<prefix>/ssmm/manifest`. Keep manifests in your infrastructure repository and
 deploy them with your usual IaC/tooling.
+
+### Coexisting with Terraform / IaC
+
+`<prefix>/ssmm/*` is ssmm's own metadata namespace and is typically managed
+by Terraform (`aws_ssm_parameter` for `<prefix>/ssmm/manifests/<app>`). Secret
+parameters under `<prefix>/<app>/*` and `<prefix>/shared/*` stay ssmm-managed.
+To keep the two from fighting, ssmm **refuses to mutate anything under
+`<prefix>/ssmm/*`**: `put`/`set`/`onboard`, `delete` (single or `-r`, even when
+the recursive target is a parent prefix), `tag add`/`tag remove`, and
+`migrate` (both destination and `--delete-old` source) fail with an error
+telling you to change it in IaC instead. Reads (`list`, `show`, `exec`,
+`check`, `dirs`) still work. ssmm never invokes `terraform` or reads state;
+Terraform owns manifests, ssmm owns secrets.
 
 ## Auto-detection
 
@@ -424,25 +414,8 @@ Notes:
 
 ## Security model
 
-`ssmm` is **not a hardened secret manager**. It's a `.env`-compatible
-convenience layer over SSM. Decide based on your threat model, and pick
-the right delivery mode (`sync` or `exec`).
-
-### What `ssmm sync` actually does
-
-`ssmm sync` calls `GetParametersByPath` with `--with-decryption`, writes
-the resulting `KEY=VALUE` lines to the output path, and `chmod 0600`s
-the file. Decrypted SecureString values live:
-
-1. In memory on the host running `ssmm sync`
-2. In the on-disk file (mode 0600, owner-only readable)
-3. In the target process's environment after `systemd` reads
-   `EnvironmentFile=` (→ readable via `/proc/<pid>/environ` to the same
-   UID / root)
-
-### What `ssmm exec` actually does
-
-`ssmm exec` performs the same `GetParametersByPath` + decryption, but
+`ssmm` is **not a hardened secret manager**. It's a small SSM convenience
+layer. `ssmm exec` performs `GetParametersByPath` with `--with-decryption`,
 then `execvp`s the child command with SSM values added to the inherited
 environment. Decrypted SecureString values live:
 
@@ -450,10 +423,9 @@ environment. Decrypted SecureString values live:
 2. In the child process's environment (readable via `/proc/<pid>/environ`
    to the same UID / root)
 
-Specifically, **step 2 of `sync` — the on-disk file — does not exist
-under `exec`**. That is the primary difference between the two modes.
+**No `.env` file is written to disk** (the `sync` command was removed).
 
-### What either mode protects against
+### What `ssmm exec` protects against
 
 - Accidental commit of plaintext `.env` to git **by replacing the source
   of truth** (you no longer have to keep a long-lived `.env` in the repo).
@@ -461,14 +433,16 @@ under `exec`**. That is the primary difference between the two modes.
   cover: git-history protection" below.
 - Unauthorized teammates who have SSM read permission but not host login
 - Drift between hosts (central management vs hand-copied `.env` files)
+- Backup exfiltration: no plaintext file, so `/opt/myapp/` backups don't
+  leak secrets (unless the backup also captures process memory / `/proc`,
+  which is uncommon).
 
-### What neither mode protects against
+### What `ssmm exec` does NOT protect against
 
 - **Same-UID process snooping**: `/proc/<pid>/environ` is readable by
-  same-UID processes (and root). Both modes expose values here once the
-  app is running.
-- **Host compromise**: attacker with filesystem read sees the process
-  environment; under `sync` they also see the plaintext `.env`.
+  same-UID processes (and root) once the app is running.
+- **Host compromise**: attacker with filesystem/process read sees the
+  process environment.
 - **Systemd journal / CloudWatch log exfiltration**: `ssmm` is designed
   so that parameter **values never appear in error messages or log output**
   (only parameter names / counts / lengths / SHA-256 hashes). If you find
@@ -477,16 +451,7 @@ under `exec`**. That is the primary difference between the two modes.
   fluent-bit / Datadog logs, verify your own wrappers also preserve this
   discipline.
 
-### What `exec` additionally protects against (vs `sync`)
-
-- **Backup exfiltration**: no plaintext file, so `/opt/myapp/` backups
-  don't leak secrets (unless the backup also captures process memory /
-  `/proc`, which is uncommon).
-- **Unauthorized file read by a different UID on the same host**: the
-  sync'd `.env` is 0600 but still a file. `exec`-mode values only exist
-  in the process's environ, protected by kernel process isolation.
-
-### If your threat model is stricter than either mode
+### If your threat model is stricter than this
 
 Consider tools that avoid even same-UID environ exposure:
 
@@ -501,7 +466,7 @@ Consider tools that avoid even same-UID environ exposure:
 plaintext secret from sneaking into `git log`. Even with SSM as the
 source of truth, you might:
 
-- run `ssmm sync --out .env` for local development and forget to
+- generate a `.env` by other tooling for local development and forget to
   `gitignore` the path,
 - paste a quick `.env.staging` into the repo "just for testing",
 - have a teammate commit `.env` from a fresh clone before SSM is wired up.
@@ -565,24 +530,6 @@ my positioning is wrong:
 - Your app needs to fetch secrets at runtime (not at process start) →
   call the AWS Secrets Manager / Parameter Store SDK directly from the
   app.
-
-## Claude Code skill (bundled)
-
-This repo ships a [Claude Code](https://docs.claude.com/en/docs/agents-and-tools/claude-code/overview)
-skill at `.claude/skills/ssmm/SKILL.md` covering typical
-`put → sync → systemd` workflows, migration patterns, and the
-SecureString heuristic override knobs. If you use Claude Code, drop
-it in by either symlink or copy:
-
-```bash
-# Option 1: symlink (updates follow git pull)
-ln -s $(pwd)/.claude/skills/ssmm ~/.claude/skills/ssmm
-
-# Option 2: copy (frozen at clone time)
-cp -r .claude/skills/ssmm ~/.claude/skills/ssmm
-```
-
-Then `/ssmm` in a Claude Code session will expand into the workflow.
 
 ## License
 

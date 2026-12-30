@@ -7,6 +7,7 @@ use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
+use crate::app::ensure_mutable;
 use crate::config::{advanced_tier, kms_key_id, prefix_root, write_concurrency};
 use crate::ssm::{build_tag, delete_parameters_batched, get_parameters_by_path};
 use crate::util::run_bounded;
@@ -30,7 +31,11 @@ fn write_backup_dump(json: &str) -> Result<PathBuf> {
         .create(&dir)
         .with_context(|| format!("create backup dir {}", dir.display()))?;
     let path = dir.join("backup.json");
-    write_new_private_file(&path, json)?;
+    if let Err(e) = write_new_private_file(&path, json) {
+        // Do not leave a partial plaintext backup behind.
+        let _ = std::fs::remove_dir_all(&dir);
+        return Err(e);
+    }
     Ok(path)
 }
 
@@ -43,7 +48,8 @@ fn write_new_private_file(path: &Path, content: &str) -> Result<()> {
         .with_context(|| format!("create backup file {}", path.display()))?;
     file.write_all(content.as_bytes())
         .with_context(|| format!("write {}", path.display()))?;
-    file.sync_all().ok();
+    file.sync_all()
+        .with_context(|| format!("sync {}", path.display()))?;
     Ok(())
 }
 
@@ -58,6 +64,23 @@ pub async fn cmd_migrate(
     if params.is_empty() {
         bail!("no parameters under {}", old_prefix);
     }
+
+    let old_prefix_slash = format!("{}/", old_prefix.trim_end_matches('/'));
+    let new_prefix_trim = new_prefix.trim_end_matches('/').to_string();
+
+    // Never migrate into (or, with --delete-old, delete from) the reserved
+    // <prefix>/ssmm/* metadata namespace (manifests are managed by IaC).
+    // Checked before the backup dump so a refused run never writes plaintext
+    // secrets to the temp directory.
+    for p in &params {
+        let old_name = p.name().unwrap_or_default();
+        let suffix = old_name.strip_prefix(&old_prefix_slash).unwrap_or(old_name);
+        ensure_mutable(&format!("{}/{}", new_prefix_trim, suffix))?;
+        if delete_old {
+            ensure_mutable(old_name)?;
+        }
+    }
+
     println!(
         "migrating {} parameters: {} → {}",
         params.len(),
@@ -101,9 +124,6 @@ pub async fn cmd_migrate(
     let new_app = new_prefix
         .strip_prefix(&format!("{}/", prefix_root()))
         .map(|s| s.split('/').next().unwrap_or(s).to_string());
-
-    let old_prefix_slash = format!("{}/", old_prefix.trim_end_matches('/'));
-    let new_prefix_trim = new_prefix.trim_end_matches('/').to_string();
 
     let futs = params.iter().map(|p| {
         let old_name = p.name().unwrap_or_default().to_string();
@@ -210,5 +230,16 @@ mod tests {
         // create_new: an existing path is never overwritten or followed.
         assert!(write_new_private_file(&path, "{}").is_err());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn write_new_private_file_refuses_symlink() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("target");
+        std::fs::write(&target, "keep").unwrap();
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert!(write_new_private_file(&link, "{}").is_err());
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep");
     }
 }

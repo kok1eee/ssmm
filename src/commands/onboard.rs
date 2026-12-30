@@ -4,19 +4,15 @@ use aws_sdk_ssm::types::ParameterType;
 use colored::Colorize;
 use std::collections::HashSet;
 use std::fmt::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use crate::app::app_prefix;
-use crate::cli::{MigrateToExecArgs, OnboardArgs};
-use crate::config::prefix_root;
-use crate::env_map::{normalize_non_empty_kvs, parse_tags, read_env_file};
-use crate::ssm::{
-    TypeReason, build_param_name, build_plain_secure_sets, get_parameters_by_path, resolve_type,
-};
-use crate::systemd::{SystemdScope, build_drop_in};
+use crate::app::{app_prefix, ensure_mutable};
+use crate::cli::OnboardArgs;
+use crate::env_map::{normalize_non_empty_kvs, read_env_file};
+use crate::ssm::{TypeReason, build_param_name, get_parameters_by_path, resolve_type};
 
-use super::migrate_to_exec::cmd_migrate_to_exec;
-use super::put::put_kvs;
+use super::migrate_to_exec::{apply_drop_in, resolve_drop_in};
+use super::put::{put_kvs, resolve_type_selection};
 
 struct OnboardPlan<'a> {
     app: &'a str,
@@ -119,23 +115,15 @@ fn format_onboard_plan(plan: &OnboardPlan) -> String {
 
 pub async fn cmd_onboard(client: &Client, args: OnboardArgs) -> Result<()> {
     let OnboardArgs {
-        unit,
-        app,
+        drop_in,
         env,
-        exec_cmd,
-        plain_all,
-        plain_keys,
-        secure_keys,
-        tags: raw_tags,
-        system,
-        keep_env_files,
-        pre_execs,
-        ssmm_bin,
+        type_opts,
         overwrite,
-        apply,
-        cwd_app,
     } = args;
+    let app = drop_in.app.clone();
+    let apply = drop_in.apply;
     let prefix = app_prefix(&app);
+    ensure_mutable(&prefix)?;
 
     // Collision detection (below) must run against the SAME filtered set that
     // put_kvs will actually put. Filter empty values here so a trailing FOO=
@@ -154,11 +142,11 @@ pub async fn cmd_onboard(client: &Client, args: OnboardArgs) -> Result<()> {
         );
     }
 
-    let (plain_set, secure_set) = build_plain_secure_sets(plain_keys, secure_keys)?;
-    let extra_tags = parse_tags(&raw_tags)?;
-    if extra_tags.iter().any(|(k, _)| k == "app") {
-        bail!("`app` tag is reserved; do not pass --tag app=...");
-    }
+    let selection = resolve_type_selection(type_opts)?;
+    let plain_all = selection.plain_all;
+    let plain_set = selection.plain_set;
+    let secure_set = selection.secure_set;
+    let extra_tags = selection.extra_tags;
 
     // Collision check runs ALWAYS, including under --overwrite, so the dry-run
     // "WILL OVERWRITE N keys" banner shows destructive intent before --apply.
@@ -183,52 +171,13 @@ pub async fn cmd_onboard(client: &Client, args: OnboardArgs) -> Result<()> {
             collisions.len(),
             prefix,
             collisions.join("\n  "),
-            app
+            prefix
         );
     }
 
-    let resolved_ssmm_bin = ssmm_bin
-        .clone()
-        .or_else(|| {
-            std::env::var("HOME")
-                .ok()
-                .map(|h| PathBuf::from(h).join(".cargo/bin/ssmm"))
-        })
-        .ok_or_else(|| anyhow!("cannot resolve default ssmm bin path (HOME unset)"))?;
-    if !resolved_ssmm_bin.is_absolute() {
-        bail!(
-            "--ssmm-bin must be an absolute path: {:?}",
-            resolved_ssmm_bin
-        );
-    }
-    let scope = if system {
-        SystemdScope::System
-    } else {
-        SystemdScope::User
-    };
-    let drop_in_dir = scope.drop_in_dir(&unit)?;
-    let drop_in_path = drop_in_dir.join("exec-mode.conf");
-    let working_dir = if cwd_app {
-        Some(std::env::current_dir().context("resolve current_dir for --cwd-app")?)
-    } else {
-        None
-    };
-    let drop_in_content = build_drop_in(
-        &app,
-        &exec_cmd,
-        &keep_env_files,
-        &pre_execs,
-        &resolved_ssmm_bin,
-        prefix_root(),
-        working_dir.as_deref(),
-    );
+    let resolved = resolve_drop_in(&drop_in)?;
 
     if !apply {
-        let revert_cmd = format!(
-            "rm {} && systemctl {} daemon-reload",
-            drop_in_path.display(),
-            scope.as_cli_flag()
-        );
         let plan = OnboardPlan {
             app: &app,
             prefix: &prefix,
@@ -239,9 +188,9 @@ pub async fn cmd_onboard(client: &Client, args: OnboardArgs) -> Result<()> {
             extra_tags: &extra_tags,
             existing_collisions: &collisions,
             overwrite,
-            drop_in_path: &drop_in_path,
-            drop_in_content: &drop_in_content,
-            revert_cmd: &revert_cmd,
+            drop_in_path: &resolved.drop_in_path,
+            drop_in_content: &resolved.content,
+            revert_cmd: &resolved.revert_cmd,
         };
         print!("{}", format_onboard_plan(&plan));
         return Ok(());
@@ -267,25 +216,16 @@ pub async fn cmd_onboard(client: &Client, args: OnboardArgs) -> Result<()> {
 
     println!();
     println!("{} writing systemd drop-in + daemon-reload", "[2/2]".bold());
-    cmd_migrate_to_exec(MigrateToExecArgs {
-        unit,
-        app: app.clone(),
-        exec_cmd,
-        system,
-        keep_env_files,
-        pre_execs,
-        ssmm_bin,
-        apply: true,
-        cwd_app,
-    })
-    .map_err(|e| {
+    apply_drop_in(&resolved).map_err(|e| {
         anyhow!(
             "SSM values WERE written, but systemd step failed: {}\n\
              Revert SSM with `ssmm delete {} -r` if you need to abort the onboarding.",
             e,
-            app
+            prefix
         )
     })?;
+    println!();
+    println!("revert: {}", resolved.revert_cmd);
 
     Ok(())
 }
@@ -315,11 +255,11 @@ mod tests {
         .expect("parse");
         match cli.command {
             Command::Onboard(args) => {
-                assert_eq!(args.unit, "myapp.service");
-                assert_eq!(args.app, "myapp");
+                assert_eq!(args.drop_in.unit, "myapp.service");
+                assert_eq!(args.drop_in.app, "myapp");
                 assert_eq!(args.env.to_str().unwrap(), "/tmp/myapp.env");
-                assert_eq!(args.exec_cmd, "/usr/bin/echo hi");
-                assert!(!args.apply, "--apply defaults to false");
+                assert_eq!(args.drop_in.exec_cmd, "/usr/bin/echo hi");
+                assert!(!args.drop_in.apply, "--apply defaults to false");
                 assert!(!args.overwrite, "--overwrite defaults to false");
             }
             _ => panic!("expected Onboard variant"),

@@ -2,11 +2,10 @@ use anyhow::{Result, bail};
 use aws_sdk_ssm::Client;
 use std::collections::HashSet;
 
-use crate::app::resolve_app;
+use crate::app::{app_prefix, ensure_mutable, resolve_app};
 use crate::cli::SetArgs;
-use crate::commands::put::put_kvs;
-use crate::env_map::{parse_tags, validate_env_key};
-use crate::ssm::build_plain_secure_sets;
+use crate::commands::put::{put_kvs, resolve_type_selection};
+use crate::env_map::validate_env_key;
 use crate::util::read_secret_tty;
 
 /// Interactive secret entry: prompts (no-echo) once per KEY, then routes
@@ -20,13 +19,11 @@ pub async fn cmd_set(client: &Client, args: SetArgs) -> Result<()> {
     let SetArgs {
         keys,
         app,
-        plain_all,
-        plain_keys,
-        secure_keys,
-        tags: raw_tags,
+        type_opts,
     } = args;
 
     let app = resolve_app(app)?;
+    ensure_mutable(&app_prefix(&app))?;
 
     validate_set_keys(&keys)?;
 
@@ -40,21 +37,15 @@ pub async fn cmd_set(client: &Client, args: SetArgs) -> Result<()> {
         kvs.push((k.to_string(), value));
     }
 
-    let (plain_set, secure_set) = build_plain_secure_sets(plain_keys, secure_keys)?;
-
-    let extra_tags = parse_tags(&raw_tags)?;
-    if extra_tags.iter().any(|(k, _)| k == "app") {
-        bail!("`app` tag is reserved; do not pass --tag app=...");
-    }
-
+    let selection = resolve_type_selection(type_opts)?;
     put_kvs(
         client,
         &kvs,
         &app,
-        plain_all,
-        &plain_set,
-        &secure_set,
-        &extra_tags,
+        selection.plain_all,
+        &selection.plain_set,
+        &selection.secure_set,
+        &selection.extra_tags,
     )
     .await
 }
