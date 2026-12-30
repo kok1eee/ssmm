@@ -3,12 +3,49 @@ use aws_sdk_ssm::Client;
 use aws_sdk_ssm::types::{ParameterTier, ParameterType, ResourceTypeForTagging};
 use colored::Colorize;
 use serde::Serialize;
-use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
+use std::io::Write;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
 
 use crate::config::{advanced_tier, kms_key_id, prefix_root, write_concurrency};
 use crate::ssm::{build_tag, delete_parameters_batched, get_parameters_by_path};
 use crate::util::run_bounded;
+
+/// Write the JSON dump into a fresh private directory (0700) as a new 0600
+/// file. `create_new` refuses an existing path so a pre-planted symlink or
+/// file can never be followed/overwritten, and there is no world-readable
+/// window between creation and chmod.
+fn write_backup_dump(json: &str) -> Result<PathBuf> {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let dir = std::env::temp_dir().join(format!(
+        "ssmm-migrate-backup-{}-{}",
+        std::process::id(),
+        nanos
+    ));
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&dir)
+        .with_context(|| format!("create backup dir {}", dir.display()))?;
+    let path = dir.join("backup.json");
+    write_new_private_file(&path, json)?;
+    Ok(path)
+}
+
+fn write_new_private_file(path: &Path, content: &str) -> Result<()> {
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+        .with_context(|| format!("create backup file {}", path.display()))?;
+    file.write_all(content.as_bytes())
+        .with_context(|| format!("write {}", path.display()))?;
+    file.sync_all().ok();
+    Ok(())
+}
 
 pub async fn cmd_migrate(
     client: &Client,
@@ -32,11 +69,6 @@ pub async fn cmd_migrate(
     // SSM Parameter Store は soft-delete が無いため、消した後は復旧 API が
     // 存在しない。JSON dump があれば手動復元の手がかりになる。
     let backup_path: Option<PathBuf> = if delete_old {
-        let ts = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
-        let path = PathBuf::from(format!("/tmp/ssmm-migrate-backup-{}.json", ts));
         #[derive(Serialize)]
         struct BackupEntry {
             name: String,
@@ -55,10 +87,9 @@ pub async fn cmd_migrate(
             })
             .collect();
         let json = serde_json::to_string_pretty(&dump).context("serialize backup")?;
-        std::fs::write(&path, &json).with_context(|| format!("write {}", path.display()))?;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+        let path = write_backup_dump(&json)?;
         println!(
-            "  backup: {} parameters dumped to {} (mode 0600)",
+            "  backup: {} parameters dumped to {} (mode 0600, dir 0700)",
             dump.len(),
             path.display()
         );
@@ -160,4 +191,24 @@ pub async fn cmd_migrate(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn backup_dump_is_private_new_file() {
+        let path = write_backup_dump("{\"a\":1}").unwrap();
+        let dir = path.parent().unwrap();
+        let file_mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        let dir_mode = std::fs::metadata(dir).unwrap().permissions().mode() & 0o777;
+        assert_eq!(file_mode, 0o600);
+        assert_eq!(dir_mode, 0o700);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{\"a\":1}");
+        // create_new: an existing path is never overwritten or followed.
+        assert!(write_new_private_file(&path, "{}").is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }
