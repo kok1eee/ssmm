@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use crate::app::resolve_app;
 use crate::cli::SetArgs;
 use crate::commands::put::put_kvs;
-use crate::env_map::parse_tags;
+use crate::env_map::{parse_tags, validate_env_key};
 use crate::ssm::build_plain_secure_sets;
 use crate::util::read_secret_tty;
 
@@ -32,11 +32,12 @@ pub async fn cmd_set(client: &Client, args: SetArgs) -> Result<()> {
 
     let mut kvs: Vec<(String, String)> = Vec::with_capacity(keys.len());
     for k in &keys {
+        let k = k.trim();
         let value = read_secret_tty(&format!("Value for {}: ", k))?;
         if value.is_empty() {
             bail!("aborted: empty value for {}", k);
         }
-        kvs.push((k.clone(), value));
+        kvs.push((k.to_string(), value));
     }
 
     let (plain_set, secure_set) = build_plain_secure_sets(plain_keys, secure_keys)?;
@@ -63,7 +64,7 @@ pub async fn cmd_set(client: &Client, args: SetArgs) -> Result<()> {
 /// after `=` while *also* still working, defeating the no-history promise
 /// of `set` for users who typo'd.
 fn validate_set_keys(keys: &[String]) -> Result<()> {
-    let mut seen: HashSet<&str> = HashSet::new();
+    let mut seen: HashSet<String> = HashSet::new();
     for k in keys {
         if k.contains('=') {
             bail!(
@@ -78,8 +79,10 @@ fn validate_set_keys(keys: &[String]) -> Result<()> {
         if trimmed.contains(char::is_whitespace) {
             bail!("invalid KEY (contains whitespace): {:?}", trimmed);
         }
-        if !seen.insert(k.as_str()) {
-            bail!("duplicate KEY in arguments: {}", k);
+        validate_env_key(trimmed)?;
+        // Keys that map to the same SSM parameter tail also collide.
+        if !seen.insert(crate::ssm::env_key_to_ssm_tail(trimmed)) {
+            bail!("duplicate KEY in arguments: {}", trimmed);
         }
     }
     Ok(())
@@ -115,6 +118,23 @@ mod tests {
     #[test]
     fn rejects_duplicate_keys() {
         let err = validate_set_keys(&["FOO".to_string(), "FOO".to_string()]).unwrap_err();
+        assert!(err.to_string().contains("duplicate"), "got: {}", err);
+    }
+
+    #[test]
+    fn rejects_keys_with_ssm_invalid_characters() {
+        let err = validate_set_keys(&["BAD/KEY".to_string()]).unwrap_err();
+        assert!(err.to_string().contains("invalid KEY"), "got: {}", err);
+    }
+
+    #[test]
+    fn accepts_trimmed_keys() {
+        validate_set_keys(&["  FOO  ".to_string()]).unwrap();
+    }
+
+    #[test]
+    fn rejects_duplicate_keys_with_same_ssm_tail() {
+        let err = validate_set_keys(&["FOO_BAR".to_string(), "foo-bar".to_string()]).unwrap_err();
         assert!(err.to_string().contains("duplicate"), "got: {}", err);
     }
 }

@@ -7,7 +7,9 @@ use std::collections::HashSet;
 use crate::app::{app_prefix, resolve_app};
 use crate::cli::PutArgs;
 use crate::config::{advanced_tier, kms_key_id, write_concurrency};
-use crate::env_map::{parse_kv_pairs, parse_tags, read_env_file};
+use crate::env_map::{
+    normalize_kvs, normalize_non_empty_kvs, parse_kv_pairs, parse_tags, read_env_file,
+};
 use crate::ssm::{build_param_name, build_plain_secure_sets, build_tags, resolve_type};
 use crate::util::run_bounded;
 
@@ -24,6 +26,9 @@ pub async fn put_kvs(
     extra_tags: &[(String, String)],
 ) -> Result<()> {
     let prefix = app_prefix(app);
+    // Collapse duplicate keys (last wins) and reject invalid keys before
+    // issuing concurrent puts; otherwise two overwrites would race.
+    let kvs = normalize_kvs(kvs)?;
 
     let app_tag_pair = vec![("app".to_string(), app.to_string())];
     let all_tags: Vec<(String, String)> = app_tag_pair
@@ -35,7 +40,6 @@ pub async fn put_kvs(
         let name = build_param_name(&prefix, k);
         let (ptype, reason) = resolve_type(k, plain_all, plain_set, secure_set);
         let tags = all_tags.clone();
-        let key = k.clone();
         let value = v.clone();
         async move {
             let tag_objs = build_tags(&tags)?;
@@ -73,7 +77,7 @@ pub async fn put_kvs(
                 );
             }
 
-            Ok::<_, anyhow::Error>((name, ptype, reason, key, value.len()))
+            Ok::<_, anyhow::Error>((name, ptype, reason, value.len()))
         }
     });
     let results = run_bounded(futs, write_concurrency()).await?;
@@ -90,7 +94,7 @@ pub async fn put_kvs(
                 .join(",")
         )
     };
-    for (name, ptype, reason, _key, len) in results {
+    for (name, ptype, reason, len) in results {
         let type_label = match ptype {
             ParameterType::SecureString => "SecureString".yellow(),
             _ => "String".green(),
@@ -119,31 +123,25 @@ pub async fn cmd_put(client: &Client, args: PutArgs) -> Result<()> {
     } = args;
     let app = resolve_app(app)?;
 
-    let mut kvs: Vec<(String, String)> = if let Some(path) = env {
+    let raw_kvs: Vec<(String, String)> = if let Some(path) = env {
         read_env_file(&path)?
     } else if !pairs.is_empty() {
         parse_kv_pairs(&pairs)?
     } else {
         bail!("either --env <file> or KEY=VALUE arguments are required");
     };
-    let before = kvs.len();
-    kvs.retain(|(k, v)| {
-        if v.is_empty() {
-            eprintln!(
-                "  {} empty value, skipped: {}",
-                "warning:".yellow().bold(),
-                k
-            );
-            false
-        } else {
-            true
-        }
-    });
-    if kvs.len() < before {
+    // Normalize (trim/validate/dedupe last-wins) before dropping empty values
+    // so a trailing `KEY=` overrides an earlier non-empty value.
+    let (kvs, skipped) = normalize_non_empty_kvs(&raw_kvs)?;
+    for k in &skipped {
         eprintln!(
-            "  ({} key(s) skipped due to empty value)",
-            before - kvs.len()
+            "  {} empty value, skipped: {}",
+            "warning:".yellow().bold(),
+            k
         );
+    }
+    if !skipped.is_empty() {
+        eprintln!("  ({} key(s) skipped due to empty value)", skipped.len());
     }
     if kvs.is_empty() {
         bail!("no key=value to put");

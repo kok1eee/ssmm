@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use crate::app::app_prefix;
 use crate::cli::{MigrateToExecArgs, OnboardArgs};
 use crate::config::prefix_root;
-use crate::env_map::{parse_tags, read_env_file};
+use crate::env_map::{normalize_non_empty_kvs, parse_tags, read_env_file};
 use crate::ssm::{
     TypeReason, build_param_name, build_plain_secure_sets, get_parameters_by_path, resolve_type,
 };
@@ -140,14 +140,12 @@ pub async fn cmd_onboard(client: &Client, args: OnboardArgs) -> Result<()> {
     // Collision detection (below) must run against the SAME filtered set that
     // put_kvs will actually put. Filter empty values here so a trailing FOO=
     // in the .env doesn't show up as a spurious "would overwrite".
-    let mut kvs = read_env_file(&env)?;
-    let before = kvs.len();
-    kvs.retain(|(_, v)| !v.is_empty());
-    if kvs.len() < before {
-        eprintln!(
-            "  ({} key(s) skipped due to empty value)",
-            before - kvs.len()
-        );
+    let raw_kvs = read_env_file(&env)?;
+    // Normalize before dropping empty values so a trailing `KEY=` overrides an
+    // earlier non-empty value (same rule as `put`).
+    let (kvs, skipped) = normalize_non_empty_kvs(&raw_kvs)?;
+    if !skipped.is_empty() {
+        eprintln!("  ({} key(s) skipped due to empty value)", skipped.len());
     }
     if kvs.is_empty() {
         bail!(

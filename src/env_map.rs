@@ -8,7 +8,7 @@ use std::path::Path;
 use crate::app::app_prefix;
 use crate::config::{prefix_root, shared_prefix};
 use crate::ssm::{
-    get_parameter_optional, get_parameters_by_names, get_parameters_by_path,
+    env_key_to_ssm_tail, get_parameter_optional, get_parameters_by_names, get_parameters_by_path,
     names_filtered_by_tags, ssm_name_to_env_key, ssm_name_to_env_key_from_root,
 };
 
@@ -250,6 +250,67 @@ pub fn read_env_file(path: &Path) -> Result<Vec<(String, String)>> {
         }
     }
     Ok(out)
+}
+
+/// Validate an environment/SSM key. Keys are used both as env var names and
+/// as the SSM parameter tail (`KEY` -> `key`), so only ASCII letters, digits,
+/// `_`, `-` and `.` are accepted.
+pub fn validate_env_key(key: &str) -> Result<()> {
+    if key.is_empty() {
+        bail!("empty KEY");
+    }
+    if !key
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+    {
+        bail!(
+            "invalid KEY {:?}: only ASCII letters, digits, '_', '-' and '.' are allowed",
+            key
+        );
+    }
+    Ok(())
+}
+
+/// Trim keys, validate them, and collapse duplicate keys (last value wins,
+/// keeping the first occurrence's position in the output). Duplicates are
+/// detected by the resulting SSM parameter tail (`FOO_BAR` / `foo-bar` both
+/// map to `foo-bar`), so concurrent writes can never race on one name. The
+/// kept tuple uses the last occurrence's spelling; `--secure` /
+/// `--plain-key` also match by tail, so either spelling selects the same type.
+/// A duplicate emits a warning naming the key (never the value).
+pub fn normalize_kvs(kvs: &[(String, String)]) -> Result<Vec<(String, String)>> {
+    let mut out: Vec<(String, String)> = Vec::with_capacity(kvs.len());
+    for (raw_key, value) in kvs {
+        let key = raw_key.trim();
+        validate_env_key(key)?;
+        let tail = env_key_to_ssm_tail(key);
+        if let Some(existing) = out.iter_mut().find(|(k, _)| env_key_to_ssm_tail(k) == tail) {
+            eprintln!("  warning: duplicate key {} (keeping the last value)", key);
+            *existing = (key.to_string(), value.clone());
+        } else {
+            out.push((key.to_string(), value.clone()));
+        }
+    }
+    Ok(out)
+}
+
+/// Normalize keys and drop empty values in that order, so a trailing `KEY=`
+/// overrides an earlier non-empty value. Returns the kept pairs and the keys
+/// skipped for having an empty value.
+pub type NormalizedKvs = (Vec<(String, String)>, Vec<String>);
+
+pub fn normalize_non_empty_kvs(kvs: &[(String, String)]) -> Result<NormalizedKvs> {
+    let mut out = normalize_kvs(kvs)?;
+    let mut skipped = Vec::new();
+    out.retain(|(k, v)| {
+        if v.is_empty() {
+            skipped.push(k.clone());
+            false
+        } else {
+            true
+        }
+    });
+    Ok((out, skipped))
 }
 
 pub fn parse_kv_pairs(pairs: &[String]) -> Result<Vec<(String, String)>> {
@@ -723,6 +784,54 @@ mod tests {
     }
 
     #[test]
+    fn normalize_kvs_dedupes_last_wins_and_trims_keys() {
+        let kvs = vec![
+            ("A".to_string(), "1".to_string()),
+            (" B ".to_string(), "2".to_string()),
+            ("A".to_string(), "3".to_string()),
+        ];
+        let normalized = normalize_kvs(&kvs).unwrap();
+        assert_eq!(
+            normalized,
+            vec![
+                ("A".to_string(), "3".to_string()),
+                ("B".to_string(), "2".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn normalize_kvs_rejects_invalid_keys() {
+        for key in ["", "BAD KEY", "BAD/KEY", "BAD=KEY", "BAD\nKEY"] {
+            let kvs = vec![(key.to_string(), "v".to_string())];
+            assert!(normalize_kvs(&kvs).is_err(), "key {key:?} should fail");
+        }
+    }
+
+    #[test]
+    fn normalize_kvs_accepts_valid_key_shapes() {
+        let kvs = vec![
+            ("APPLICATION_ID".to_string(), "1".to_string()),
+            ("A1".to_string(), "2".to_string()),
+            ("foo.bar".to_string(), "3".to_string()),
+            ("foo-bar".to_string(), "4".to_string()),
+        ];
+        let normalized = normalize_kvs(&kvs).unwrap();
+        assert_eq!(normalized.len(), 4);
+    }
+
+    #[test]
+    fn normalize_kvs_dedupes_keys_with_same_ssm_tail() {
+        let kvs = vec![
+            ("FOO_BAR".to_string(), "1".to_string()),
+            ("foo_bar".to_string(), "2".to_string()),
+            ("FOO-BAR".to_string(), "3".to_string()),
+        ];
+        let normalized = normalize_kvs(&kvs).unwrap();
+        assert_eq!(normalized, vec![("FOO-BAR".to_string(), "3".to_string())]);
+    }
+
+    #[test]
     fn parse_kv_pairs_basic() {
         let pairs = parse_kv_pairs(&["A=1".to_string(), "B=2".to_string()]).unwrap();
         assert_eq!(
@@ -808,5 +917,27 @@ mod tests {
                 ("KEY4".to_string(), "trimmed".to_string()),
             ]
         );
+    }
+
+    #[test]
+    fn normalize_non_empty_kvs_drops_trailing_empty_after_dedupe() {
+        let kvs = vec![
+            ("A".to_string(), "1".to_string()),
+            ("A".to_string(), String::new()),
+            ("B".to_string(), "2".to_string()),
+        ];
+        let (kept, skipped) = normalize_non_empty_kvs(&kvs).unwrap();
+        assert_eq!(kept, vec![("B".to_string(), "2".to_string())]);
+        assert_eq!(skipped, vec!["A".to_string()]);
+    }
+
+    #[test]
+    fn normalize_kvs_dedupes_by_ssm_tail_last_wins() {
+        let kvs = vec![
+            ("FOO_BAR".to_string(), "first".to_string()),
+            ("FOO_BAR".to_string(), "second".to_string()),
+        ];
+        let out = normalize_kvs(&kvs).unwrap();
+        assert_eq!(out, vec![("FOO_BAR".to_string(), "second".to_string())]);
     }
 }

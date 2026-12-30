@@ -92,8 +92,20 @@ pub fn build_plain_secure_sets(
     plain_keys: Vec<String>,
     secure_keys: Vec<String>,
 ) -> Result<(HashSet<String>, HashSet<String>)> {
-    let plain: HashSet<String> = plain_keys.into_iter().collect();
-    let secure: HashSet<String> = secure_keys.into_iter().collect();
+    // Match on the SSM parameter tail (`FOO_BAR` and `foo-bar` are the same
+    // parameter), consistent with duplicate-key collapsing in normalize_kvs.
+    let plain: HashSet<String> = plain_keys
+        .into_iter()
+        .map(|k| k.trim().to_string())
+        .filter(|k| !k.is_empty())
+        .map(|k| env_key_to_ssm_tail(&k))
+        .collect();
+    let secure: HashSet<String> = secure_keys
+        .into_iter()
+        .map(|k| k.trim().to_string())
+        .filter(|k| !k.is_empty())
+        .map(|k| env_key_to_ssm_tail(&k))
+        .collect();
     if let Some(conflict) = plain.intersection(&secure).next() {
         anyhow::bail!(
             "key {:?} is listed in both --plain-key and --secure; pick one",
@@ -112,10 +124,11 @@ pub fn resolve_type(
     if plain_all {
         return (ParameterType::String, TypeReason::ForcedPlainAll);
     }
-    if secure_keys.contains(key) {
+    let tail = env_key_to_ssm_tail(key);
+    if secure_keys.contains(&tail) {
         return (ParameterType::SecureString, TypeReason::ForcedSecureKey);
     }
-    if plain_keys.contains(key) {
+    if plain_keys.contains(&tail) {
         return (ParameterType::String, TypeReason::ForcedPlainKey);
     }
     if should_be_secure(key) {
@@ -327,6 +340,23 @@ mod tests {
         assert!(should_be_secure("SLACK_WEBHOOK_URL"));
         assert!(should_be_secure("GOOGLE_SPREADSHEET_URL"));
         assert!(should_be_secure("SENTRY_DSN"));
+    }
+
+    #[test]
+    fn plain_secure_sets_match_by_ssm_tail() {
+        let (plain, secure) =
+            build_plain_secure_sets(vec!["DB_PATH".into()], vec!["FOO_BAR".into()]).unwrap();
+        let (ptype, reason) = resolve_type("db_path", false, &plain, &secure);
+        assert!(matches!(ptype, ParameterType::String));
+        assert!(matches!(reason, TypeReason::ForcedPlainKey));
+        // FOO_BAR and foo-bar are the same SSM parameter, so --secure matches.
+        let (ptype, reason) = resolve_type("foo-bar", false, &plain, &secure);
+        assert!(matches!(ptype, ParameterType::SecureString));
+        assert!(matches!(reason, TypeReason::ForcedSecureKey));
+        // Same tail listed on both sides is rejected.
+        let err =
+            build_plain_secure_sets(vec!["FOO_BAR".into()], vec!["foo-bar".into()]).unwrap_err();
+        assert!(err.to_string().contains("both"), "{err}");
     }
 
     #[test]
